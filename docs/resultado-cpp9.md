@@ -4,6 +4,82 @@ O motor local padrão é o whisper.cpp. O TinyASR é um plugin opcional a partir
 
 **Use uma conta de teste.** A instalação experimental compartilha dados e preferências com a versão atual. Revise as opções de retenção, arquivamento e serviços externos antes de usar reuniões reais. Para preservar os WAVs, defina `keep_audio = true` e `archive_format = "wav"` em `[audio]`. A retenção das reuniões regulares é configurada separadamente e pode ser desativada com `retention_days = 0`. Reuniões marcadas como teste seguem outra regra, de 24 horas.
 
+## Versão 1.4.28-native.3 · Desempenho do TinyASR
+
+O plugin continua [opcional](desktop-nativo.md#tinyasr-e-tinylid). O binário e os pesos da revisão api10-r1 são os mesmos da versão .2. O desktop agora usa BCrypt no Windows e CommonCrypto no Mac. A validação integral precede cada novo carregamento e o motor recebe diretamente os bytes verificados dos modelos. O aplicativo pode preparar o motor durante a gravação e reutilizá-lo em memória enquanto os arquivos permanecerem inalterados.
+
+### Whisper Tiny e TinyASR na mesma versão
+
+No Windows x64, o `doctor` confirmou CPU e o modelo esperado nos dois perfis da versão .3. Usamos a mesma gravação sintética mono de 20,26 s em português brasileiro, um aquecimento por cenário e modelo, processos independentes, ordem alternada e resumo desligado. O tempo inclui o carregamento e a gravação dos resultados com `transcribe --cpu`. O diagnóstico e o download ficaram fora do cronômetro. As medianas abaixo vêm de uma rodada separada da comparação entre versões.
+
+| Cenário | Rodadas por modelo | Whisper Tiny | TinyASR | Redução de tempo |
+| --- | ---: | ---: | ---: | ---: |
+| Português fixo | 7 | 941,56 ms | 473,17 ms | 49,7% |
+| Idioma automático | 7 | 1.387,06 ms | 583,05 ms | 58,0% |
+| Dois canais, idioma automático e diarização | 5 | 5.735,97 ms | 3.944,86 ms | 31,2% |
+
+O TinyASR atingiu 42,8 vezes a duração do áudio por unidade de tempo em português fixo, contra 21,5 vezes para o Whisper Tiny. A transcrição dos dois canais usa a mesma gravação no microfone e no canal remoto. A diarização é compartilhada pelos dois motores.
+
+Em uma rodada separada com idioma fixo, medimos o pico de memória residente do processo da CLI, com amostragem do contador `PeakWorkingSet64` a cada 10 ms. Descartamos o aquecimento e usamos a mediana de cinco processos. O Whisper Tiny atingiu **207,56 MiB** e o TinyASR **109,27 MiB**, redução de 47,4%. O aplicativo mantém o modelo em memória quando a sessão está ativa. Esses dados de processo independente não medem consumo ocioso do desktop.
+
+No disco, o arquivo do Whisper Tiny ocupa 74,09 MiB. Os seis arquivos do plugin instalado ocupam 42,70 MiB, incluindo o motor, o modelo multilíngue, o detector de fala, TinyLID e licenças. Para Windows, o download do plugin é de 37,31 MiB.
+
+A [avaliação externa FLEURS em português](https://dkaraush.github.io/tinyasr/benchmark.html) informa WER/CER de 24,23%/8,65% para Whisper Tiny e 6,53%/2,23% para TinyASR. No exemplo sintético local, ambos tiveram dificuldade com o nome do aplicativo. O Whisper Tiny escreveu “dos scribas” e o TinyASR escreveu “dos Kriba”. O TinyASR escreveu os números por extenso e o Whisper Tiny, em algarismos. O trecho isolado não permite estimar taxas de erro de reuniões reais.
+
+Os [tempos por rodada](bench-whisper-tiny-vs-tinyasr.csv) e [picos de memória](bench-whisper-tiny-vs-tinyasr-ram.csv) ficam disponíveis para conferência.
+
+### Comparação no mesmo computador
+
+No Windows 11 x64 com Intel Core Ultra 9 185H, alternamos as versões embarcada experimental (cpp9), plugin .2 e plugin .3 em um único ensaio. A CLI abriu um processo novo por transcrição, com modelo instalado, CPU, áudio WAV sintético de 20,26 s, resumo desligado e perfis de teste separados. A comparação conferiu texto idêntico, motor, idioma e dispositivo. Descartamos o aquecimento de cada versão. A tabela mostra medianas de sete rodadas por caso de um canal.
+
+| Cenário | Embarcada | Plugin .2 | Plugin .3 | Redução de tempo vs. .2 |
+| --- | ---: | ---: | ---: | ---: |
+| Português fixo | 597,39 ms | 907,97 ms | 594,18 ms | 34,6% |
+| Detecção automática | 707,61 ms | 1.024,21 ms | 737,43 ms | 28,0% |
+| Dois canais com TinyLID e diarização | 5.806,33 ms | 6.332,82 ms | 5.068,52 ms | 20,0% |
+| Verificação integral pela CLI | — | 390,68 ms | 105,17 ms | 73,1% |
+
+A diferença de 3,21 ms em português fixo fica dentro da variação entre rodadas. Com identificação automática, a versão .3 levou 4,2% a mais que a embarcada. A mediana histórica de 463,33 ms da edição embarcada veio de outra sessão com o comando `process`. Este ensaio executou `transcribe --cpu` em todas as versões e inclui a inicialização de cada processo. A verificação inclui iniciar a CLI e validar seis arquivos. O comando `--check` sempre recalcula os hashes.
+
+Em duas faixas, a mediana de cinco rodadas da .3 ficou 12,7% abaixo da embarcada. A dispersão é grande e os intervalos se sobrepõem. Duplicamos a gravação de microfone como canal remoto para medir tempo de processamento. Esse ensaio não avalia a qualidade da separação de pessoas.
+
+O [CSV das 107 medições](bench-tinyasr-native3.csv) registra `pt` (português fixo), `auto` (detecção automática), `dual` (duas faixas e diarização) e `check` (verificação completa). As linhas `thin` e `fat` pertencem ao ensaio de compilação separado. Consulte a [receita de reprodução](desktop-nativo.md#testes-reproduzíveis).
+
+### Motor preparado durante a gravação
+
+O teste `check-tiny-session` usa o caminho nativo de transcrição em um mesmo processo. Em cada sessão, um trabalhador prepara o modelo em segundo plano e a thread de teste aguarda essa preparação antes de cronometrar a primeira transcrição. Os números representam o tempo de processamento com a preparação concluída. O teste não usa microfone físico nem mede latência de captura.
+
+| Sessão | Preparação | Primeira transcrição após preparar | Mediana das cinco seguintes |
+| --- | ---: | ---: | ---: |
+| 1 | 208 ms | 291,67 ms | 323,60 ms |
+| 2 | 222 ms | 372,21 ms | 507,01 ms |
+| 3 | 213 ms | 296,11 ms | 299,57 ms |
+
+A mediana das três medianas foi 323,60 ms. A dispersão entre sessões é relevante. O tempo para abrir a CLI e o tempo de preparação estão fora da coluna de reutilização. O teste também alterou um byte do TinyLID, restaurou a data de modificação e confirmou a rejeição antes de validar a recuperação e a troca de idioma.
+
+### Escolha de compilação do plugin
+
+Comparamos dois builds locais isolados da mesma revisão Rust, com os hashes específicos de cada biblioteca fixados em sua respectiva cópia do desktop. Mantivemos otimização de nível 3, uma unidade de geração de código e seleção SIMD do TinyASR conforme o processador. O teste usou nove rodadas por caso e conferiu a igualdade do texto.
+
+| Variante | DLL Windows | Português fixo | Detecção automática |
+| --- | ---: | ---: | ---: |
+| ThinLTO | 1.186.816 bytes | 769,94 ms | 711,00 ms |
+| LTO completo | 1.180.672 bytes | 845,25 ms | 810,04 ms |
+
+Os tempos dessa rodada comparam apenas as duas variantes locais. O LTO completo aumentou o tempo mediano em 9,8% e 13,9%, respectivamente. Mantivemos o ThinLTO e a revisão publicada do plugin. O [workflow](https://github.com/parallaxiserror/ScribaDev/actions/runs/52800071015) permite testar a outra opção manualmente sem substituir os artefatos publicados.
+
+### Validação dos pacotes
+
+A suíte local passou em 17/17 casos no Windows CPU e 18/18 no CUDA. Na primeira compilação incremental, o Ninja reaproveitou um objeto do teste do Whisper gerado antes da alteração em `SpeechOptions`. Recompilamos o teste, repetimos as suítes e declaramos a dependência explícita desse cabeçalho para Ninja com MSVC. Ambos os ZIPs extraídos instalaram o plugin publicado e validaram a transcrição com TinyLID em duas faixas e a diarização. O teste de sessão detectou adulteração mesmo com tamanho e data de modificação restaurados.
+
+No [Windows do GitHub](https://github.com/parallaxiserror/ScribaDev/actions/runs/52800071024/job/163434991452), a compilação limpa passou nos 16 testes, no fluxo do plugin e no instalador. O teste de sessão no runner mediu 273 ms de preparação e 564,46 ms de mediana com o modelo carregado. O hardware é diferente do ensaio local.
+
+Nos perfis de teste do Windows, o `doctor` das três versões confirmou TinyASR, o arquivo `en-es-it-pt.tzf` e a execução em CPU. Nos dois ZIPs da .3, `doctor --ui` retornou `UI OK` e `doctor --export` gerou arquivos ZIP legíveis. Em um perfil sem pesos o diagnóstico mostrou arquivo indisponível. Com os pesos locais do Large v3 Turbo, o pacote CUDA detectou a RTX 4070 e selecionou CUDA. O diagnóstico mostra a presença e a seleção do modelo. Para validar o conteúdo do plugin, use `components --model tinyasr --check`.
+
+No [macOS Intel](https://github.com/parallaxiserror/ScribaDev/actions/runs/52800071024/job/163434990977), os 14 testes passaram em 112,69 s. O diagnóstico detectou Metal e CPU. O runner verificou o DMG, o download real, o reconhecimento em português nas duas faixas, a diarização e a invalidação do cache. A preparação do TinyASR levou 563 ms e a mediana de cinco transcrições com o modelo em memória foi 1.129,76 ms. A comparação com o binário embarcado e com Whisper Tiny foi executada no Windows.
+
+O [job macOS 26 para Apple Silicon](https://github.com/parallaxiserror/ScribaDev/actions/runs/52800071024/job/163434991267) foi cancelado pelo GitHub por falta de capacidade de execução ARM64, sem iniciar nenhuma etapa. O plugin universal contém as duas arquiteturas. A pré-release .3 do aplicativo inclui somente a edição Intel para macOS.
+
 ## Versão 1.4.28-native.2 · Plugin sob demanda
 
 A [compilação do plugin](https://github.com/parallaxiserror/ScribaDev/actions/runs/52793082729) validou a API 10 e os símbolos necessários no Windows x64 e no macOS Intel. O arquivo universal contém as arquiteturas x86_64 e arm64. Os sete [arquivos publicados](https://github.com/parallaxiserror/ScribaDev/releases/tag/tinyasr-api10-r1) tiveram seus hashes conferidos. Cada plataforma baixa seis deles, incluindo as licenças. O download soma 37,31 MiB no Windows e 38,70 MiB no Mac.

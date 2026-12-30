@@ -1,6 +1,6 @@
 # ScribaDev nativo · C++20 e Qt 6
 
-[**Baixar a versão nativa**](https://github.com/parallaxiserror/ScribaDev/releases/tag/v1.4.28-native.2) · [Validação no Windows](resultado-cpp9.md) · [Compilações do fork](https://github.com/parallaxiserror/ScribaDev/actions/workflows/native.yml)
+[**Baixar a versão nativa**](https://github.com/parallaxiserror/ScribaDev/releases/tag/v1.4.28-native.3) · [Validação no Windows](resultado-cpp9.md) · [Compilações do fork](https://github.com/parallaxiserror/ScribaDev/actions/workflows/native.yml)
 
 ## Primeira execução
 
@@ -28,6 +28,12 @@ scribadev components --model tinyasr --from "pasta-do-plugin"
 ```
 
 A importação offline precisa da biblioteca do sistema (`tinyasr.dll` ou `libtinyasr.dylib`), dos três arquivos `.qz`, de `LICENSE` e de `silero.LICENSE` da [mesma revisão](https://github.com/parallaxiserror/ScribaDev/releases/tag/tinyasr-api10-r1). A instalação fica em `plugins/tinyasr/api10-r1` no perfil. O aplicativo verifica o SHA-256 dos arquivos baixados e descompactados antes de ativar a pasta. A CLI instala os arquivos sem alterar a escolha salva do modelo.
+
+A versão `1.4.28-native.3` usa CNG no Windows e CommonCrypto no macOS para verificar SHA-256. A instalação, o comando `--check` e cada carregamento de um motor novo conferem todos os componentes, incluindo o TinyLID quando o idioma é fixo. O motor recebe os bytes dos modelos já verificados. Nenhum hash de referência vem do perfil ou do servidor.
+
+Quando o TinyASR já está instalado e selecionado para transcrição local, o desktop prepara o motor durante a gravação. Com a prévia ligada, a própria prévia faz a preparação. Sem prévia, a fila de trabalho prepara o motor sem bloquear a captura. O modo automático inicializa o TinyLID. O idioma fixo dispensa essa inicialização.
+
+O aplicativo mantém um modelo em memória para as próximas transcrições da sessão. Cada gravação recebe decodificadores próprios. Antes de reutilizar o modelo, o aplicativo verifica caminho, identidade, tamanho e datas de modificação e alteração de cada arquivo. Mudanças invalidam a cópia residente. Trocar entre idioma automático e fixo também provoca novo carregamento. O cache não é gravado em disco e chamadas distintas da CLI não o compartilham. Uma sessão com o modelo carregado mantém memória reservada após o processamento.
 
 O [workflow do plugin](../.github/workflows/tinyasr.yml) compila o código Rust da revisão fixada de TinyASR para Windows x64 e macOS universal e verifica os símbolos da API 10. O desktop C++ não precisa do compilador Rust. Para publicar uma nova compilação, use outra revisão e outra tag e atualize os tamanhos e hashes em [tiny_plugin.hpp](../native/tiny_plugin.hpp). Os binários de uma revisão publicada precisam permanecer intactos.
 
@@ -101,6 +107,15 @@ O desktop verifica as versões `vX.Y.Z-native.N` no [fork](https://github.com/pa
 Para manter o processamento local, use `whisper.engine = "local"` e desative o resumo externo ou configure o Ollama local. A modalidade `cloud` transmite áudio e vocabulário ao provedor configurado. Os recursos de resumo e chat podem transmitir texto ao provedor selecionado. Verifique essas opções em perfis migrados antes de usar gravações reais.
 
 ## Testes reproduzíveis
+
+O script `tools/bench-tinyasr.ps1` compara a CLI atual com executáveis anteriores, se disponíveis. Use PowerShell 7.3 ou mais recente, com CMake no PATH. Passe o caminho completo de cada executável e uma pasta com os arquivos oficiais do plugin. Apenas a instalação usa essa pasta. Os tempos incluem a abertura da CLI e o processamento de uma gravação sintética em perfil temporário. Inclua `-Dual` para duplicar a amostra no canal remoto e ativar a diarização.
+
+```powershell
+./tools/bench-tinyasr.ps1 -Current $atual -Package $componentes -Previous $anterior -Embedded $embarcado -Trials 7
+./tools/bench-tinyasr.ps1 -Current $atual -Package $componentes -Previous $anterior -Embedded $embarcado -Trials 5 -Dual
+```
+
+A execução manual do workflow do TinyASR oferece `thin` e `fat` para o parâmetro LTO. O comando local equivalente é `./tools/build-tinyasr.ps1 -Lto fat -Output build/trial-fat`. Em ambos os casos o código Rust mantém a seleção SIMD do projeto original. Cada compilação gera um candidato separado. O aplicativo só aceita os arquivos cujos hashes foram incorporados ao código. Para comparar dois candidatos, use compilações de teste isoladas com os hashes correspondentes.
 
 No Windows, compile os testes pelo CMake. Para conferir a interface, execute `ctest --test-dir build/release9 -C Release -R desktop-visual --output-on-failure`. O CTest verifica as bibliotecas Qt e os plugins com `qt-runtime` antes de iniciar os processos que dependem deles. Se algum arquivo estiver ausente, recompile com `cmake --build build/release9 --config Release`. Para conferir um pacote avulso sem iniciar a interface, execute `cmake -Druntime=dist/cpp9/scribadev -P native/check_qt_runtime.cmake`.
 

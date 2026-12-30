@@ -4,11 +4,19 @@ O motor local é o whisper.cpp. O padrão para um perfil sem configuração é `
 
 **Use uma conta de teste.** A instalação experimental compartilha dados e preferências com a versão atual. Revise as opções de retenção, arquivamento e serviços externos antes de usar reuniões reais. Para preservar os WAVs, defina `keep_audio = true` e `archive_format = "wav"` em `[audio]`. A retenção das reuniões regulares é configurada separadamente e pode ser desativada com `retention_days = 0`. Reuniões marcadas como teste seguem outra regra, de 24 horas.
 
-## Compilação e testes
+## Validação da integração no fork
+
+A [execução Windows do commit 256afc6](https://github.com/parallaxiserror/ScribaDev/actions/runs/52754410215/job/163279182554) passou nos 14 testes em 12,05 s. O teste `recording-flow` passou em 6,92 s e o `offline-speech` em 5,03 s. A [execução anterior](https://github.com/allanrmartins/ScribaDev/actions/runs/52601464545/job/162784913820) havia atingido o limite de 90 s ao processar a gravação.
+
+O ajuste evita a concorrência entre testes de inferência, reduz o número de threads do detector de fala e respeita a afinidade de CPU no Windows. Os limites de tempo foram mantidos. Com duas CPUs lógicas, os mesmos 14 testes passaram em 27,91 s. A suíte local de 15 casos inclui também a amostra pública com dois locutores e passou em 14,59 s.
+
+## Medições anteriores ao ajuste de CPU
+
+Os dados abaixo foram coletados para a revisão `f53ae92` do porte. A versão publicada pelo fork tem identificação e canal de atualização próprios. O tamanho exato dos arquivos e seus hashes acompanham a release.
 
 Windows 11 x64, Core Ultra 9 185H, Qt 6.11.3, MSVC, Ninja em Release, dependências em cache. Uma compilação limpa com sete tarefas e sem pesos de transcrição no cache levou 107,33 s. Os 13 testes que dispensam esses pesos passaram em 6,58 s. Na validação com pesos de teste externos, os 15 testes do CTest passaram em 9,52 s. A suíte cobre processamento de reunião, diarização de dois locutores, codecs, componentes Qt fora da tela e provedores HTTP simulados em loopback. O pacote foi verificado com PATH restrito ao sistema e perfil isolado. O pacote padrão contém 79 arquivos, ocupa 86,60 MiB e não inclui pesos do Whisper. Uma execução separada confirmou a ausência dos modelos Tiny e Turbo na instalação nova. Depois de instalar Large V3 Turbo em um perfil temporário, o comando `process` sem seleção explícita transcreveu a amostra com esse modelo em CPU.
 
-A suíte Python de referência executou 1.434 testes com 18 pulados e quatro falhas. Os testes Qt da revisão original `a1b684e` também falharam nesses quatro casos no mesmo ambiente com PySide6 6.11.3. Três verificam ícones e um verifica a largura do botão Diagnóstico no log. O PR preserva as fontes e testes da versão Python.
+A suíte Python de referência executou 1.434 testes com 18 pulados e quatro falhas. Os testes Qt da revisão original `a1b684e` também falharam nesses quatro casos no mesmo ambiente com PySide6 6.11.3. Três verificam ícones e um verifica a largura do botão Diagnóstico no log. Esses quatro casos pertencem à suíte do programa de referência.
 
 ## Desempenho do pacote em CPU
 

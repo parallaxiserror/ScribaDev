@@ -18,6 +18,7 @@ permissions:
 
 jobs:
   installer-windows:
+    if: github.event_name != 'release' || !contains(github.event.release.tag_name, '-native.')
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -71,6 +72,7 @@ jobs:
           path: installer/windows/out/*
 
   installer-macos:
+    if: github.event_name != 'release' || !contains(github.event.release.tag_name, '-native.')
     # runner arm64 (mesmo do job test-macos); PyInstaller NÃO faz build cruzado,
     # por isso o DMG nasce aqui e não na máquina do dev (#143)
     runs-on: macos-latest

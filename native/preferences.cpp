@@ -1049,13 +1049,13 @@ private:
         connect(engine,&QComboBox::currentIndexChanged,this,describe);
         describe();
         root->addRow(description);
-        auto link=new QLabel("Repositório: <a href=\"https://github.com/allanrmartins/ScribaDev\">github.com/allanrmartins/ScribaDev</a>");
+        auto link=new QLabel("Repositório: <a href=\"https://github.com/parallaxiserror/ScribaDev\">github.com/parallaxiserror/ScribaDev</a>");
         link->setOpenExternalLinks(true);
         root->addRow(link);
         root->addRow(note("Licença: MIT © Allan Martins e contribuidores"));
         auto actions=row();
-        actions->addWidget(action("O que há de novo",this,[]{QDesktopServices::openUrl(QUrl("https://github.com/allanrmartins/ScribaDev/releases"));}));
-        actions->addWidget(action("Verificar atualizações",this,[]{QDesktopServices::openUrl(QUrl("https://github.com/allanrmartins/ScribaDev/releases/latest"));}));
+        actions->addWidget(action("O que há de novo",this,[]{QDesktopServices::openUrl(QUrl("https://github.com/parallaxiserror/ScribaDev/releases"));}));
+        actions->addWidget(action("Verificar atualizações",this,[]{QDesktopServices::openUrl(QUrl("https://github.com/parallaxiserror/ScribaDev/releases"));}));
         actions->addStretch();
         root->addRow(actions);
         auto status=note("");

@@ -14,7 +14,7 @@ foreach($item in Get-ChildItem native -File){
     }
 }
 foreach($path in @(
-    'LICENSE','THIRD-PARTY-LICENSES.md','native/vendor/toml.hpp','native/vendor/toml.LICENSE','native/vendor/silero.LICENSE',
+    'LICENSE','THIRD-PARTY-LICENSES.md','.gitattributes','.gitignore','native/vendor/toml.hpp','native/vendor/toml.LICENSE','native/vendor/silero.LICENSE',
     'scriba/assets','scriba/qt/icons','tests/fixtures/reuniao_exemplo',
     'tools/native-windows.ps1','tools/native-macos.sh','tools/qt-sdk.cmake','tools/speech_model.cmake',
     'tools/provider_check.cpp','tools/speech_check.cpp','tools/speech_detection_check.cpp','tools/native-flow.cmake',
@@ -25,5 +25,9 @@ foreach($path in @(
     'docs/resultado-cpp9.md','docs/medidas-cpp9.csv','docs/codecs-cpp9.csv','docs/comparacao-visual-cpp9.csv',
     '.github/workflows/native.yml'
 )){ Copy-ScribaInput $path }
-Set-Content -Path "$base/README.md" -Value "# ScribaDev nativo`n`n[Compilação e uso](docs/desktop-nativo.md) · [Validação e limitações](docs/resultado-cpp9.md)"
+foreach ($readme in 'README.md','README.en.md') {
+    $text = Get-Content -LiteralPath $readme -Raw -Encoding utf8
+    $native = ($text -split '(?m)^## (Versão Python de referência|Python reference version)\r?$',2)[0].TrimEnd()
+    Set-Content -LiteralPath "$base/$readme" -Value $native -Encoding utf8NoBOM
+}
 if(Get-ChildItem $base -Recurse -File | Where-Object { $_.Extension -in '.py','.pyx','.pxi','.pyd','.pyc' }) { throw 'Arquivo legado no pacote de fontes' }

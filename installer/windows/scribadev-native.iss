@@ -21,9 +21,9 @@
 AppId={{DDE23AB5-DD62-4D69-8976-9462CDB77283}}
 AppName=ScribaDev Nativo
 AppVersion={#AppVersion}
-AppPublisher=Allan Martins
-AppPublisherURL=https://github.com/allanrmartins/ScribaDev
-AppSupportURL=https://github.com/allanrmartins/ScribaDev/issues
+AppPublisher=parallaxiserror (fork de ScribaDev)
+AppPublisherURL=https://github.com/parallaxiserror/ScribaDev
+AppSupportURL=https://github.com/parallaxiserror/ScribaDev/releases
 DefaultDirName={userpf}\ScribaDev Nativo
 DefaultGroupName=ScribaDev Nativo
 PrivilegesRequired=lowest

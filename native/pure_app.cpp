@@ -37,7 +37,23 @@
 namespace scriba::pure {
 using namespace ui;
 static const QString release=QStringLiteral(SCRIBA_RELEASE);
-static const QString repo="https://github.com/allanrmartins/ScribaDev";
+static const QString repo="https://github.com/parallaxiserror/ScribaDev";
+static QVersionNumber nativeVersion(QString name) {
+    static const QRegularExpression pattern(R"(^[0-9]+\.[0-9]+\.[0-9]+-native\.[0-9]+$)");
+    if (!pattern.match(name).hasMatch()) return {};
+    return QVersionNumber::fromString(name.replace("-native.", "."));
+}
+static QString latestNativeRelease(const QJsonArray& releases) {
+    QString latest;
+    for (const auto& value : releases) {
+        const auto item=value.toObject();
+        auto tag=item["tag_name"].toString();
+        if (item["draft"].toBool() || !tag.startsWith('v')) continue;
+        tag.remove(0,1);
+        if (nativeVersion(tag)>nativeVersion(latest)) latest=tag;
+    }
+    return latest;
+}
 static const QStringList themes={"","vscode","sublime","claude","light"};
 static uintptr_t ptr(QObject* w) { return reinterpret_cast<uintptr_t>(w); }
 static QByteArray read(const QString& path) {
@@ -353,7 +369,7 @@ class Desktop final:public QObject {
         if(testing||checkingUpdates)return;
         checkingUpdates=true;
         auto manager=new QNetworkAccessManager(this);
-        QNetworkRequest request(QUrl("https://api.github.com/repos/allanrmartins/ScribaDev/releases/latest"));
+        QNetworkRequest request(QUrl("https://api.github.com/repos/parallaxiserror/ScribaDev/releases?per_page=30"));
         request.setRawHeader("User-Agent","ScribaDev/"+release.toLatin1());
         request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,QNetworkRequest::SameOriginRedirectPolicy);
         request.setTransferTimeout(15000);
@@ -361,15 +377,13 @@ class Desktop final:public QObject {
         connect(reply,&QNetworkReply::finished,this,[this,reply,manager,announce]{
             checkingUpdates=false;
             manager->deleteLater();
-            auto info=QJsonDocument::fromJson(reply->readAll()).object();
-            auto tag=info["tag_name"].toString();
-            if(tag.startsWith('v'))tag.remove(0,1);
-            if(reply->error()||!QRegularExpression("^[0-9]+\\.[0-9]+\\.[0-9]+$").match(tag).hasMatch()){
+            const auto tag=latestNativeRelease(QJsonDocument::fromJson(reply->readAll()).array());
+            if(reply->error()||tag.isEmpty()){
                 if(announce)tray.showMessage("ScribaDev","Não foi possível verificar as atualizações.");
                 return;
             }
             guard([&]{profile.save("last_update_check",QDate::currentDate().toString(Qt::ISODate));});
-            if(QVersionNumber::fromString(tag)>QVersionNumber::fromString(release)){
+            if(nativeVersion(tag)>nativeVersion(release)){
                 latest=tag;renderUpdate();
                 if(announce)mainWindow();
             }else if(announce)tray.showMessage("ScribaDev","Você já está na versão mais recente.");
@@ -531,7 +545,7 @@ class Desktop final:public QObject {
         button("_update_btn")->setIcon(icon("arrow-upload",c("on_accent")));
         connect(button("_update_btn"),&QPushButton::clicked,this,[this]{
             if(recorder.active()){label("_update_lbl")->setText("Pare a gravação antes de atualizar.");return;}
-            QDesktopServices::openUrl(QUrl(repo+"/releases/latest"));
+            QDesktopServices::openUrl(QUrl(repo+"/releases/tag/v"+latest));
         });
         renderUpdate();
         sync();
@@ -862,6 +876,12 @@ public:
             if(auto focus=qApp->focusWidget())focus->clearFocus();
             grab(crash.data(),"crash");
         }
+        const auto feed=QJsonDocument::fromJson(R"([
+            {"tag_name":"v9.0.0"},{"tag_name":"v1.4.28-native.10","prerelease":true},
+            {"tag_name":"v1.4.28-native.2"},{"tag_name":"v2.0.0-native.1","draft":true}
+        ])").array();
+        if (nativeVersion(release).isNull() || latestNativeRelease(feed)!="1.4.28-native.10")
+            throw std::runtime_error("Canal de atualizações nativas inválido");
         verifyPreferences(profile.dir,t);Moments::verify(profile.dir);
         call="Teams";sync(true);grab(&window,"recording");call.clear();sync();
         overlay.preview=true;overlay.camera=true;overlay.time="01:15";

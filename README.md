@@ -1,6 +1,16 @@
-# ScribaDev
+# ScribaDev · Desktop nativo
 
-> **Desktop nativo experimental** · [Compilação em C++20 e Qt 6](docs/desktop-nativo.md) para Windows e macOS com Whisper local e recomendação de modelo conforme o hardware. Consulte os [testes e limitações](docs/resultado-cpp9.md). Use uma conta de teste, pois os aplicativos compartilham o perfil e as regras de retenção.
+[**Baixar a pré-release v1.4.28-native.1**](https://github.com/parallaxiserror/ScribaDev/releases/tag/v1.4.28-native.1) · [Guia nativo](docs/desktop-nativo.md) · [Testes e limitações](docs/resultado-cpp9.md) · [English](README.en.md)
+
+Este fork oferece o aplicativo e a CLI em **C++20, Qt 6 e whisper.cpp**. O pacote padrão não inclui pesos de transcrição nem exige Python. No Windows x64, extraia o ZIP inteiro e abra `ScribaDevApp.exe`. No macOS, consulte o [guia de compilação](docs/desktop-nativo.md#macos) e o estado dos pacotes na página da versão.
+
+O assistente recomenda um modelo conforme a CPU, a memória e a GPU. Ele baixa o modelo escolhido e preserva a escolha existente. O padrão sem configuração é `large-v3-turbo`. Instale o modelo antes de usar a prévia ao vivo ou de trabalhar sem internet.
+
+> **Antes de testar**, use uma conta separada. As duas versões compartilham configurações e gravações. Confira as [opções de retenção, arquivamento e nuvem](docs/desktop-nativo.md#uso-e-diagnóstico) antes de abrir dados reais. Grave somente com a autorização necessária.
+
+## Versão Python de referência
+
+As instruções de instalação, os requisitos e os links a seguir descrevem o [projeto original](https://github.com/allanrmartins/ScribaDev). Para instalar a versão nativa deste fork, use a [pré-release nativa](https://github.com/parallaxiserror/ScribaDev/releases/tag/v1.4.28-native.1).
 
 > 🎙️ Gravação, transcrição e ata automáticas das suas reuniões — Teams, Zoom, Google Meet e afins no navegador — 100% local e privado.
 

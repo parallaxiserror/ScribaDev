@@ -27,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        os: [windows-latest, macos-latest, macos-26-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -50,8 +50,34 @@ jobs:
           cmake -Dcli="$PWD/$cli" -Ddiarization=ON -P tools/native-flow.cmake
       - uses: actions/upload-artifact@v4
         with:
-          name: ScribaDev-${{ runner.os }}
+          name: ScribaDev-${{ runner.os }}-${{ runner.arch }}
           if-no-files-found: error
           path: |
             dist/cpp9
             installer/macos/out/*.dmg
+      - name: Gerar e testar o instalador nativo
+        if: runner.os == 'Windows' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $compiler = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $compiler)) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE) { throw 'Inno Setup indisponível' }
+          }
+          $env:PATH = "$(Split-Path $compiler);$env:PATH"
+          ./tools/native-windows.ps1 -SkipBuild -Stage dist/installer/scribadev -Installer
+          $setup = Get-ChildItem installer/windows/out/*.exe -ErrorAction Stop
+          $target = "$env:RUNNER_TEMP\ScribaDevTest"
+          $result = Start-Process -FilePath $setup.FullName -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /NOICONS /DIR=`"$target`"" -WindowStyle Hidden -Wait -PassThru
+          if ($result.ExitCode) { throw "Instalação falhou ($($result.ExitCode))" }
+          $env:LOCALAPPDATA = "$env:RUNNER_TEMP\ScribaDevProfile"
+          $env:QT_QPA_PLATFORM = 'offscreen'
+          & "$target\scribadev.exe" --check-runtime
+          if ($LASTEXITCODE) { throw 'Falha no aplicativo instalado' }
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows' && github.ref == 'refs/heads/main'
+        with:
+          name: ScribaDev-Setup-Windows-X64
+          if-no-files-found: error
+          path: installer/windows/out/*.exe

@@ -1,5 +1,18 @@
 # ScribaDev nativo · C++20 e Qt 6
 
+[**Baixar a versão nativa**](https://github.com/parallaxiserror/ScribaDev/releases/tag/v1.4.28-native.1) · [Validação no Windows](resultado-cpp9.md) · [Compilações do fork](https://github.com/parallaxiserror/ScribaDev/actions/workflows/native.yml)
+
+## Primeira execução
+
+1. Na página da versão, escolha o pacote do seu sistema em **Assets**. `Source code` contém os arquivos para compilação. O ZIP portátil do Windows inclui o aplicativo e a CLI. Extraia a pasta completa.
+2. Use uma conta de teste se já possui gravações. No Windows, execute `ScribaDevApp.exe`. No Mac, abra `ScribaDev-Nativo.app` se houver pacote disponível para sua arquitetura.
+3. No assistente, confira a recomendação de hardware e instale o modelo de transcrição. O pacote padrão vem sem pesos do Whisper. Só é possível transcrever localmente sem internet depois de instalar o modelo.
+4. Para conferir a instalação, abra um terminal na pasta do executável e execute `./scribadev.exe doctor` no Windows. A linha **Arquivo** indica se o modelo configurado está disponível. No Mac, a CLI fica em `Contents/MacOS/scribadev` no pacote do aplicativo.
+
+A pré-release é experimental. O instalador Windows não tem assinatura digital. Antes de executar um arquivo baixado, compare seu hash com o valor correspondente em `SHA256SUMS.txt` da release usando `Get-FileHash -Algorithm SHA256 .\NOME_DO_ARQUIVO` no PowerShell ou `shasum -a 256 NOME_DO_ARQUIVO` no macOS.
+
+## Compilação
+
 O aplicativo usa C++20, Qt 6 e whisper.cpp. O projeto CMake começa em `native/CMakeLists.txt`. Os scripts de compilação baixam os componentes ausentes e conferem os hashes dos modelos.
 
 O compilador, o empacotamento, os testes CTest e a aplicação instalada dispensam Python, Cython, PySide6 e PyInstaller. Os projetos de referência do repositório permitem comparar o comportamento antigo. O ZIP de fontes nativas exclui esses projetos.
@@ -30,7 +43,7 @@ No Developer PowerShell x64 do Visual Studio, execute os comandos abaixo para mo
 
 Use `scribadev components --cuda` para verificar a disponibilidade do plugin. A opção `--cpu` em `process` e `transcribe` força a CPU local. O arquivo `meta.json` registra o dispositivo solicitado, o efetivo e o motivo de eventual retorno à CPU. A opção `SCRIBA_DISABLE_CUDA=1` permite simular ausência de CUDA. A instalação do driver continua a cargo do sistema. A compilação com CUDA 13.5.1 foi validada neste Windows com MSVC 19.52. O compilador 13.2.1 falhou durante a identificação do compilador pelo CMake.
 
-Extraia a pasta inteira do pacote portátil antes de abrir **ScribaDevApp.exe**. O executável de terminal é **scribadev.exe**. Mantenha os arquivos Qt6Core, Qt6Widgets, Qt6Gui, Qt6Svg, Qt6Network e scriba_desktop, as pastas de plugins, os recursos e o modelo ao lado dos executáveis.
+Extraia a pasta inteira do pacote portátil antes de abrir **ScribaDevApp.exe**. O executável de terminal é **scribadev.exe**. Mantenha os arquivos Qt6Core, Qt6Widgets, Qt6Gui, Qt6Svg, Qt6Network e scriba_desktop, as pastas de plugins, os recursos e a pasta `models` ao lado dos executáveis. Ela contém componentes de detecção de fala e identificação de locutores. Os pesos do Whisper baixados pelo assistente ficam no perfil do usuário.
 
 ## macOS
 
@@ -63,11 +76,13 @@ O perfil sem modelo configurado usa `large-v3-turbo`. Um modelo salvo explicitam
 
 Ative a diarização nas preferências se quiser identificar as vozes remotas. A análise é local em CPU, usa modelos ONNX e pode ser adiada enquanto o computador estiver na bateria. A opção `--speakers N` grava o número de vozes remotas no registro da reunião. Para conferir os arquivos instalados, use `scribadev components --voices`. A leitura de FLAC e Opus foi acrescentada à transcrição de reuniões antigas. A gravação de trabalho é WAV. Depois do processamento em uma pasta gerenciada, `audio.archive_format` permite `wav`, `flac` ou `opus` (padrão). A conversão usa mono a 16 kHz e valida os arquivos antes de enviar os WAVs à lixeira. Se precisar preservar a taxa e os canais originais, deixe `audio.keep_audio = true` e `audio.archive_format = "wav"`. O corte preserva o original.
 
-O desktop verifica lançamentos públicos no repositório do ScribaDev no GitHub. A retenção automática volta a seguir os intervalos configurados após o início do aplicativo e a cada seis horas. Em `[audio]`, defina `retention_days = 0` para preservar reuniões normais e `prints_retention_days = 0` para preservar capturas. Gravações marcadas como teste são tratadas separadamente após 24 horas. O processo usa a lixeira. Para avaliar as gravações normais antes de abrir o desktop, use `scribadev purge --dry-run`.
+O desktop verifica as versões `vX.Y.Z-native.N` no [fork](https://github.com/parallaxiserror/ScribaDev/releases). Versões do projeto original não são oferecidas como atualização da variante nativa. A retenção automática volta a seguir os intervalos configurados após o início do aplicativo e a cada seis horas. Em `[audio]`, defina `retention_days = 0` para preservar reuniões normais e `prints_retention_days = 0` para preservar capturas. Gravações marcadas como teste são tratadas separadamente após 24 horas. O processo usa a lixeira. Para avaliar as gravações normais antes de abrir o desktop, use `scribadev purge --dry-run`.
 
 Para manter o processamento local, use `whisper.engine = "local"` e desative o resumo externo ou configure o Ollama local. A modalidade `cloud` transmite áudio e vocabulário ao provedor configurado. Os recursos de resumo e chat podem transmitir texto ao provedor selecionado. Verifique essas opções em perfis migrados antes de usar gravações reais.
 
 ## Testes reproduzíveis
+
+O CTest executa os testes de inferência um de cada vez para evitar disputa pela CPU. Outros testes continuam em paralelo. O arquivo `native/whisper_vad.cmake` ajusta apenas a cópia de compilação de whisper.cpp 1.8.2. O detector de fala Silero usa uma thread. O decodificador continua configurável e, no modo automático do Windows, respeita a afinidade do processo.
 
 A compilação comum e os instaladores dispensam os pesos de transcrição. Para incluir os dois testes de inferência e executar os benchmarks, rode `cmake -DSCRIBA_SPEECH_TESTS=ON -P tools/speech_model.cmake` antes de configurar o CMake. Esse passo opcional, também usado na CI, baixa os pesos de teste em `build/speech`. O teste de fluxo simula a instalação no perfil temporário. Os pesos de teste ficam fora dos pacotes Windows e macOS.
 

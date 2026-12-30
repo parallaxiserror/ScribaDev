@@ -2,7 +2,7 @@
 
 O ScribaDev é MIT (ver [LICENSE](LICENSE)).
 Este arquivo lista as dependências redistribuídas ou baixadas pelo app e suas licenças.
-Baseado na [auditoria de 2026-06-14](docs/auditoria-licencas-deps.md), atualizado após o corte para Qt e o port macOS (PR #137, que removeu o pystray/Pillow do runtime).
+Baseado na [auditoria de 2026-06-14](https://github.com/allanrmartins/ScribaDev/blob/a1b684ea1d4d2c7ddfa2d4a972c9a60eacd9237a/docs/auditoria-licencas-deps.md), atualizado após o corte para Qt e o port macOS (PR #137, que removeu o pystray/Pillow do runtime).
 Levantamento técnico, não parecer jurídico.
 
 ## Distribuição nativa C++20

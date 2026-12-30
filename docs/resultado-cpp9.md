@@ -1,4 +1,4 @@
-# ScribaDev nativo · Validação no Windows
+# ScribaDev nativo · Validação no Windows e macOS Intel
 
 O motor local é o whisper.cpp. O padrão para um perfil sem configuração é `large-v3-turbo`. O assistente recomenda o modelo de acordo com a GPU, a memória e a CPU e preserva uma escolha explícita já salva. O pacote padrão não contém pesos do Whisper. A prévia ao vivo usa o modelo local configurado, instalado pelo assistente ou pela CLI. Para usar o Turbo sem rede, gere o pacote com `-BundleTurbo` no Windows ou `BUNDLE_TURBO=ON` no macOS. Veja o [guia de compilação e migração](desktop-nativo.md).
 
@@ -11,6 +11,19 @@ A [execução Windows do commit 256afc6](https://github.com/parallaxiserror/Scri
 O ajuste evita a concorrência entre testes de inferência, reduz o número de threads do detector de fala e respeita a afinidade de CPU no Windows. Os limites de tempo foram mantidos. Com duas CPUs lógicas, os mesmos 14 testes passaram em 27,91 s. A suíte local de 15 casos inclui também a amostra pública com dois locutores e passou em 14,59 s.
 
 Na pré-release `v1.4.28-native.1`, os 15 testes locais passaram em 15,32 s. No [Windows do GitHub](https://github.com/parallaxiserror/ScribaDev/actions/runs/52760523222/job/163299809734), os 14 testes passaram em 10,53 s. O teste `recording-flow` levou 6,09 s e o `offline-speech` levou 4,34 s. O instalador foi executado em uma pasta nova e a verificação da interface no aplicativo instalado retornou `UI OK`.
+
+## Large V3 Turbo na pré-release
+
+No Windows x64, o build CUDA com seis tarefas levou 16 min 16 s na etapa Ninja, sem contar configuração e testes. O FTLC compilou o utilitário WAV e a verificação do núcleo. Os 16 testes passaram em 20,32 s. A [execução Windows da tag](https://github.com/parallaxiserror/ScribaDev/actions/runs/52762661576/job/163307098582) passou em 14 testes de CPU em 18,68 s e validou o instalador.
+
+Processamos o mesmo áudio sintético de 20,26 s com o mesmo executável e `large-v3-turbo` em um perfil de teste. A medição inclui a inicialização da CLI e o carregamento do modelo. Usamos detecção de voz, áudio em WAV e resumo desativado. Após um aquecimento por dispositivo, alternamos a ordem de execução e verificamos o dispositivo efetivo, a transcrição e a nota exportada.
+
+| Dispositivo | Teste 1 | Teste 2 | Teste 3 | Mediana |
+|---|---:|---:|---:|---:|
+| CPU | 20,5394 s | 21,5538 s | 21,3253 s | 21,3253 s |
+| RTX 4070 Laptop com CUDA | 2,1600 s | 3,7299 s | 2,1395 s | 2,1600 s |
+
+A razão entre as medianas foi **9,87×** neste ensaio. O teste mede tempo de processamento e não avalia a precisão do texto. Para repetir, disponibilize os pesos em `build/speech/ggml-large-v3-turbo.bin` e execute `./tools/bench-turbo.ps1 -Package CAMINHO_DO_PACOTE_CUDA`.
 
 ## Medições anteriores ao ajuste de CPU
 
@@ -52,6 +65,8 @@ O pacote gerou 360 imagens de 45 estados com quatro temas nas escalas de 100% e 
 ## macOS Intel
 
 O [primeiro teste em macOS Intel](https://github.com/parallaxiserror/ScribaDev/actions/runs/52760523222/job/163299809010) passou nos 14 casos em 142,02 s. O aplicativo empacotado retornou `UI OK`, e o teste de transcrição usou Metal sem retornar à CPU. A criação da imagem de disco falhou com `Resource busy`. O script passou a repetir a operação, verificar a imagem e oferecer um ZIP verificado caso o DMG continue indisponível.
+
+Na [revisão publicada](https://github.com/parallaxiserror/ScribaDev/actions/runs/52762661576/job/163307097982), os 14 testes passaram em 117,31 s, e o teste de duas faixas de áudio confirmou o uso de Metal. O DMG passou em `hdiutil verify`. Após o download, os 115 arquivos da imagem passaram na verificação de integridade. O ensaio Metal usa pesos de teste e um ambiente virtualizado diferente do Windows, o que impede uma comparação direta com a tabela de CUDA.
 
 ## Validações pendentes
 

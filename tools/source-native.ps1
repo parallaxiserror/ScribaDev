@@ -25,9 +25,6 @@ foreach($path in @(
     'docs/resultado-cpp9.md','docs/medidas-cpp9.csv','docs/codecs-cpp9.csv','docs/comparacao-visual-cpp9.csv',
     '.github/workflows/native.yml'
 )){ Copy-ScribaInput $path }
-foreach ($readme in 'README.md','README.en.md') {
-    $text = Get-Content -LiteralPath $readme -Raw -Encoding utf8
-    $native = ($text -split '(?m)^## (Versão Python de referência|Python reference version)\r?$',2)[0].TrimEnd()
-    Set-Content -LiteralPath "$base/$readme" -Value $native -Encoding utf8NoBOM
-}
+Copy-ScribaInput 'README.md'
+Copy-ScribaInput 'README.en.md'
 if(Get-ChildItem $base -Recurse -File | Where-Object { $_.Extension -in '.py','.pyx','.pxi','.pyd','.pyc' }) { throw 'Arquivo legado no pacote de fontes' }

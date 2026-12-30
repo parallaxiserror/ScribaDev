@@ -1,11 +1,8 @@
-# Python
-__pycache__/
-*.py[cod]
-*.egg-info/
+# Compilação e distribuição
 build/
 dist/
-.venv/
-venv/
+CMakeUserPresets.json
+cmake-build-*/
 
 # ScribaDev — dados locais ficam em %LOCALAPPDATA%\ScribaDev, mas por garantia:
 meetings/

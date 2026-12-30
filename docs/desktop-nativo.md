@@ -15,9 +15,9 @@ A pré-release é experimental. O instalador Windows não tem assinatura digital
 
 O aplicativo usa C++20, Qt 6 e whisper.cpp. O projeto CMake começa em `native/CMakeLists.txt`. Os scripts de compilação baixam os componentes ausentes e conferem os hashes dos modelos.
 
-O compilador, o empacotamento, os testes CTest e a aplicação instalada dispensam Python, Cython, PySide6 e PyInstaller. Os projetos de referência do repositório permitem comparar o comportamento antigo. O ZIP de fontes nativas exclui esses projetos.
+O compilador, o empacotamento, os testes CTest e a aplicação instalada dispensam Python, Cython, PySide6 e PyInstaller. A branch [reference/pre-native](https://github.com/parallaxiserror/ScribaDev/tree/reference/pre-native) preserva o código anterior para comparação. A `main` e os arquivos da release contêm apenas o projeto nativo.
 
-Esta é uma alternativa experimental. O fluxo de distribuição atual continua disponível. A variante nativa usa outro nome para o aplicativo no macOS, outra pasta de instalação no Windows e atalhos de inicialização separados. Os dados continuam compartilhados. Antes de substituir a versão anterior, consulte o [relatório de validação](resultado-cpp9.md). Para experimentar o aplicativo em uma máquina com uma instalação existente, use uma conta de teste. O desktop reconhece os dados e configurações do usuário atual e grava nesse perfil. Não mantenha as duas versões gravando simultaneamente.
+Esta versão é experimental. A variante nativa usa outro nome para o aplicativo no macOS, outra pasta de instalação no Windows e atalhos de inicialização separados. Os dados continuam compartilhados. Antes de substituir a versão anterior, consulte o [relatório de validação](resultado-cpp9.md). Para experimentar o aplicativo em uma máquina com uma instalação existente, use uma conta de teste. O desktop reconhece os dados e configurações do usuário atual e grava nesse perfil. Não mantenha as duas versões gravando simultaneamente.
 
 ## Windows x64
 

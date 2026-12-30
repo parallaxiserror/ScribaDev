@@ -10,6 +10,8 @@ A [execução Windows do commit 256afc6](https://github.com/parallaxiserror/Scri
 
 O ajuste evita a concorrência entre testes de inferência, reduz o número de threads do detector de fala e respeita a afinidade de CPU no Windows. Os limites de tempo foram mantidos. Com duas CPUs lógicas, os mesmos 14 testes passaram em 27,91 s. A suíte local de 15 casos inclui também a amostra pública com dois locutores e passou em 14,59 s.
 
+Na pré-release `v1.4.28-native.1`, os 15 testes locais passaram em 15,32 s. No [Windows do GitHub](https://github.com/parallaxiserror/ScribaDev/actions/runs/52760523222/job/163299809734), os 14 testes passaram em 10,53 s. O teste `recording-flow` levou 6,09 s e o `offline-speech` levou 4,34 s. O instalador foi executado em uma pasta nova e a verificação da interface no aplicativo instalado retornou `UI OK`.
+
 ## Medições anteriores ao ajuste de CPU
 
 Os dados abaixo foram coletados para a revisão `f53ae92` do porte. A versão publicada pelo fork tem identificação e canal de atualização próprios. O tamanho exato dos arquivos e seus hashes acompanham a release.
@@ -33,18 +35,19 @@ Uma execução de aquecimento por operação. Os tempos incluem iniciar o proces
 
 No ensaio de arquivamento do mesmo trecho, o WAV original de 648.338 bytes resultou em 275.196 bytes em FLAC e 47.401 em Opus a 24 kbps. A codificação com verificação levou 18,66 ms e 164,53 ms pela mediana, respectivamente. O arquivamento usa mono a 16 kHz. [Dados dos codecs](codecs-cpp9.csv).
 
-## Comparação visual
+## Comparação visual da pré-release no Windows
 
-O pacote gerou 360 imagens de 45 estados com quatro temas nas escalas de 100% e 150%. A comparação com as imagens de referência de [a1b684e](https://github.com/allanrmartins/ScribaDev/tree/a1b684ea1d4d2c7ddfa2d4a972c9a60eacd9237a) encontrou **332 imagens idênticas e 28 divergentes**. O teste usa dados sintéticos, data fixa nas telas de log e horas e uma pasta temporária com o nome esperado na tela de preferências.
+O pacote gerou 360 imagens de 45 estados com quatro temas nas escalas de 100% e 150%. A comparação com as imagens de referência de [a1b684e](https://github.com/allanrmartins/ScribaDev/tree/a1b684ea1d4d2c7ddfa2d4a972c9a60eacd9237a) encontrou **316 imagens idênticas e 44 divergentes**. O teste usa dados sintéticos, data fixa nas telas de log e horas e uma pasta temporária com o nome esperado na tela de preferências.
 
 | Tela | Imagens diferentes |
 |---|---:|
-| Gravação e vozes locais | 4 |
+| Tela inicial e gravação com o identificador `-native.1` | 16 |
+| Preferências de gravação e vozes locais | 4 |
 | Sobre e componentes | 8 |
 | Assistente de hardware | 8 |
 | Assistente de vozes | 8 |
 
-[Contagens de pixels por tela](comparacao-visual-cpp9.csv). O conteúdo varia com os componentes nativos disponíveis e a configuração da diarização local. A comparação visual não determina o percentual de funcionalidades implementadas.
+[Contagens de pixels por tela](comparacao-visual-cpp9.csv). Na medição anterior, 332 imagens coincidiam. A identificação da versão na tela inicial e durante a gravação acrescentou 16 diferenças. O conteúdo das demais telas varia com os componentes nativos disponíveis e a configuração da diarização local. A comparação visual não determina o percentual de funcionalidades implementadas.
 
 ## Validações pendentes
 

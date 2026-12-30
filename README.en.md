@@ -1,13 +1,15 @@
 # ScribaDev · Native desktop
 
-[**Download v1.4.28-native.3 preview**](https://github.com/parallaxiserror/ScribaDev/releases/tag/v1.4.28-native.3) · [Build guide in Portuguese](docs/desktop-nativo.md) · [Validation and limitations](docs/resultado-cpp9.md) · [Português](README.md)
+[**Download v1.5**](https://github.com/parallaxiserror/ScribaDev/releases/tag/v1.5) · [Build guide in Portuguese](docs/desktop-nativo.md) · [Validation and limitations](docs/resultado-cpp9.md) · [Português](README.md)
 
 This fork provides a desktop app and CLI built with **C++20, Qt 6 and whisper.cpp**. The standard package ships without transcription weights and requires no Python runtime.
 
-- **Windows x64** · [Installer](https://github.com/parallaxiserror/ScribaDev/releases/download/v1.4.28-native.3/ScribaDev-Nativo-1.4.28-native.3-setup.exe) · [Portable CPU ZIP](https://github.com/parallaxiserror/ScribaDev/releases/download/v1.4.28-native.3/ScribaDev-v1.4.28-native.3-Windows-x64-CPU.zip) · [Portable CUDA ZIP](https://github.com/parallaxiserror/ScribaDev/releases/download/v1.4.28-native.3/ScribaDev-v1.4.28-native.3-Windows-x64-CUDA.zip)
-- **macOS Apple Silicon** · [DMG ARM64](https://github.com/parallaxiserror/ScribaDev/releases/download/v1.4.28-native.3/ScribaDev-Nativo-1.4.28-native.3-arm64.dmg) · [SHA-256](https://github.com/parallaxiserror/ScribaDev/releases/download/v1.4.28-native.3/ScribaDev-Nativo-1.4.28-native.3-arm64.dmg.sha256)
-- **macOS Intel** · [DMG x86_64](https://github.com/parallaxiserror/ScribaDev/releases/download/v1.4.28-native.3/ScribaDev-Nativo-1.4.28-native.3-x86_64.dmg)
-- **SHA-256** · [Verify Windows and Intel Mac downloads](https://github.com/parallaxiserror/ScribaDev/releases/download/v1.4.28-native.3/SHA256SUMS.txt)
+- **Windows x64** · [Installer](https://github.com/parallaxiserror/ScribaDev/releases/download/v1.5/ScribaDev-Nativo-1.5.0-setup.exe) · [Portable CPU ZIP](https://github.com/parallaxiserror/ScribaDev/releases/download/v1.5/ScribaDev-v1.5-Windows-x64-CPU.zip) · [Portable CUDA ZIP](https://github.com/parallaxiserror/ScribaDev/releases/download/v1.5/ScribaDev-v1.5-Windows-x64-CUDA.zip)
+- **macOS Apple Silicon** · [DMG ARM64](https://github.com/parallaxiserror/ScribaDev/releases/download/v1.5/ScribaDev-Nativo-1.5.0-arm64.dmg)
+- **macOS Intel** · [DMG x86_64](https://github.com/parallaxiserror/ScribaDev/releases/download/v1.5/ScribaDev-Nativo-1.5.0-x86_64.dmg)
+- **SHA-256** · [Verify all five packages](https://github.com/parallaxiserror/ScribaDev/releases/download/v1.5/SHA256SUMS.txt)
+
+Users of earlier `-native.N` builds should download v1.5 manually. The old update checker only recognizes preview tags.
 
 On Windows, run the installer or extract the full ZIP and launch `ScribaDevApp.exe`. The CUDA package targets NVIDIA compute capability 8.9, such as the RTX 4070, and requires a CUDA 13.5 compatible driver. On Mac, choose ARM64 for Apple Silicon or x86_64 for Intel. Drag the app to Applications. The Windows installer is unsigned. The Mac app uses an ad hoc signature and is not notarized.
 

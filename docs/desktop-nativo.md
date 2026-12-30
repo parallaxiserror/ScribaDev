@@ -1,6 +1,6 @@
 # ScribaDev nativo · C++20 e Qt 6
 
-[**Baixar a versão nativa**](https://github.com/parallaxiserror/ScribaDev/releases/tag/v1.4.28-native.3) · [Validação no Windows e macOS](resultado-cpp9.md) · [Compilações do fork](https://github.com/parallaxiserror/ScribaDev/actions/workflows/native.yml)
+[**Baixar a versão nativa**](https://github.com/parallaxiserror/ScribaDev/releases/tag/v1.5) · [Validação no Windows e macOS](resultado-cpp9.md) · [Compilações do fork](https://github.com/parallaxiserror/ScribaDev/actions/workflows/native.yml)
 
 ## Primeira execução
 
@@ -73,7 +73,7 @@ Extraia a pasta inteira do pacote portátil antes de abrir **ScribaDevApp.exe**.
 
 ## macOS
 
-Em **Sobre Este Mac**, escolha o [pacote ARM64](https://github.com/parallaxiserror/ScribaDev/releases/download/v1.4.28-native.3/ScribaDev-Nativo-1.4.28-native.3-arm64.dmg) se aparecer um chip Apple e o pacote x86_64 se aparecer um processador Intel. Para conferir a integridade do download ARM64, salve também o [arquivo de verificação](https://github.com/parallaxiserror/ScribaDev/releases/download/v1.4.28-native.3/ScribaDev-Nativo-1.4.28-native.3-arm64.dmg.sha256) na mesma pasta e execute nela `shasum -a 256 -c ScribaDev-Nativo-1.4.28-native.3-arm64.dmg.sha256`.
+Em **Sobre Este Mac**, escolha o [pacote ARM64](https://github.com/parallaxiserror/ScribaDev/releases/download/v1.5/ScribaDev-Nativo-1.5.0-arm64.dmg) se aparecer um chip Apple e o pacote x86_64 se aparecer um processador Intel. Para conferir a integridade do download ARM64, salve também o [arquivo de verificação](https://github.com/parallaxiserror/ScribaDev/releases/download/v1.5/SHA256SUMS.txt) na mesma pasta e execute nela `grep 'arm64.dmg$' SHA256SUMS.txt | shasum -a 256 -c -`.
 
 A versão mínima prevista é macOS 14.2. Use Xcode com as ferramentas de linha de comando e CMake. A geração de DMG requer um Mac. O script verifica a imagem com `hdiutil verify`. Se a criação ou a verificação da imagem falhar nas três tentativas, o script gera um ZIP com `ditto`, extrai o aplicativo e verifica novamente a assinatura local e a interface.
 

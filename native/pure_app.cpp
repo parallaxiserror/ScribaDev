@@ -39,16 +39,27 @@ using namespace ui;
 static const QString release=QStringLiteral(SCRIBA_RELEASE);
 static const QString repo="https://github.com/parallaxiserror/ScribaDev";
 static QVersionNumber nativeVersion(QString name) {
-    static const QRegularExpression pattern(R"(^[0-9]+\.[0-9]+\.[0-9]+-native\.[0-9]+$)");
-    if (!pattern.match(name).hasMatch()) return {};
-    return QVersionNumber::fromString(name.replace("-native.", "."));
+    // v1.5 and v1.5.0 denote the same release. Keep the original tag for links.
+    static const QRegularExpression pattern(R"(^([0-9]+\.[0-9]+)(\.[0-9]+)?(?:-native\.([0-9]+))?$)");
+    const auto match=pattern.match(name);
+    if (!match.hasMatch()) return {};
+    const QString patch=match.hasCaptured(2) ? match.captured(2) : QStringLiteral(".0");
+    const auto suffix=match.hasCaptured(3) ? ".0."+match.captured(3) : QStringLiteral(".1");
+    return QVersionNumber::fromString(match.captured(1)+patch+suffix);
 }
-static QString latestNativeRelease(const QJsonArray& releases) {
+static QString latestNativeRelease(const QJsonArray& releases, bool previews) {
     QString latest;
     for (const auto& value : releases) {
         const auto item=value.toObject();
         auto tag=item["tag_name"].toString();
         if (item["draft"].toBool() || !tag.startsWith('v')) continue;
+        if (!previews && (item["prerelease"].toBool() || tag.contains("-native."))) continue;
+        if (!tag.contains("-native.")) {
+            bool desktop=false;
+            for (const auto& asset : item["assets"].toArray())
+                if (asset.toObject()["name"].toString().startsWith("ScribaDev-Nativo-")) desktop=true;
+            if (!desktop) continue;
+        }
         tag.remove(0,1);
         if (nativeVersion(tag)>nativeVersion(latest)) latest=tag;
     }
@@ -383,7 +394,7 @@ class Desktop final:public QObject {
         connect(reply,&QNetworkReply::finished,this,[this,reply,manager,announce]{
             checkingUpdates=false;
             manager->deleteLater();
-            const auto tag=latestNativeRelease(QJsonDocument::fromJson(reply->readAll()).array());
+            const auto tag=latestNativeRelease(QJsonDocument::fromJson(reply->readAll()).array(),release.contains("-native."));
             if(reply->error()||tag.isEmpty()){
                 if(announce)tray.showMessage("ScribaDev","Não foi possível verificar as atualizações.");
                 return;
@@ -907,7 +918,15 @@ public:
             {"tag_name":"v9.0.0"},{"tag_name":"v1.4.28-native.10","prerelease":true},
             {"tag_name":"v1.4.28-native.2"},{"tag_name":"v2.0.0-native.1","draft":true}
         ])").array();
-        if (nativeVersion(release).isNull() || latestNativeRelease(feed)!="1.4.28-native.10")
+        const auto stableFeed=QJsonDocument::fromJson(R"([
+            {"tag_name":"v1.5","assets":[{"name":"ScribaDev-Nativo-1.5.0-arm64.dmg"}]},
+            {"tag_name":"tinyasr-api10-r1"},{"tag_name":"v9.0.0","assets":[{"name":"other.exe"}]},
+            {"tag_name":"v1.6-native.1","prerelease":true},
+            {"tag_name":"v1.6","draft":true,"assets":[{"name":"ScribaDev-Nativo-1.6.0-setup.exe"}]}
+        ])").array();
+        if (nativeVersion(release).isNull() || latestNativeRelease(feed,true)!="1.4.28-native.10" ||
+            latestNativeRelease(stableFeed,false)!="1.5" || nativeVersion("1.5")!=nativeVersion("1.5.0") ||
+            nativeVersion("1.5.0-native.10")>=nativeVersion("1.5") || nativeVersion("1.5.1")<=nativeVersion("1.5"))
             throw std::runtime_error("Canal de atualizações nativas inválido");
         verifyPreferences(profile.dir,t,output);Moments::verify(profile.dir);
         call="Teams";sync(true);grab(&window,"recording");call.clear();sync();

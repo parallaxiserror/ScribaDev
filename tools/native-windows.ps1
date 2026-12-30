@@ -149,7 +149,7 @@ try {
 } finally { $env:PATH=$oldPath; $env:LOCALAPPDATA=$oldLocal; $env:QT_PLUGIN_PATH=$oldPlugins }
 if($Installer){
     $version=(& "$stagePath/scribadev.exe" --version) -replace '^scribadev v',''
-    if($version -notmatch '^\d+\.\d+\.\d+-native\.\d+$'){throw 'Versão nativa inválida'}
+    if($version -notmatch '^\d+\.\d+\.\d+(?:-native\.\d+)?$'){throw 'Versão nativa inválida'}
     $compiler=Get-Command ISCC.exe -ErrorAction SilentlyContinue
     if(!$compiler){throw 'Inno Setup 6 ausente do PATH'}
     New-Item -ItemType Directory $OutDir -Force|Out-Null

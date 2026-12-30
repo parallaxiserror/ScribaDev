@@ -12,4 +12,8 @@ No Windows, use o instalador ou extraia o ZIP inteiro e abra `ScribaDevApp.exe`.
 
 O assistente recomenda um modelo conforme a CPU, a memória e a GPU. Ele baixa o modelo escolhido e preserva a escolha existente. O padrão sem configuração é `large-v3-turbo`. Instale o modelo antes de usar a prévia ao vivo ou de trabalhar sem internet.
 
-> **Antes de testar**, use uma conta separada. As duas versões compartilham configurações e gravações. Confira as [opções de retenção, arquivamento e nuvem](docs/desktop-nativo.md#uso-e-diagnóstico) antes de abrir dados reais. Grave somente com a autorização necessária.
+> **Antes de testar**, use uma conta separada. O aplicativo original e o nativo compartilham configurações e gravações. Confira as [opções de retenção, arquivamento e nuvem](docs/desktop-nativo.md#uso-e-diagnóstico) antes de abrir dados reais. Grave somente com a autorização necessária.
+
+## Código-fonte
+
+A branch `main` contém a implementação nativa em [C++](native/). O [projeto CMake](native/CMakeLists.txt) compila o desktop e a CLI. Para comparar com a implementação anterior, consulte a branch [`reference/pre-native`](https://github.com/parallaxiserror/ScribaDev/tree/reference/pre-native).

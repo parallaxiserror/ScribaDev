@@ -12,4 +12,8 @@ On Windows, run the installer or extract the full ZIP and launch `ScribaDevApp.e
 
 The setup wizard recommends a model based on CPU, memory and GPU. It downloads the selected model and preserves existing preferences. The default for an unconfigured profile is `large-v3-turbo`. Install the model before starting live transcription or working offline.
 
-> **Use a separate test account.** Both apps share a profile. Review retention, audio archiving and cloud settings before opening real recordings. Obtain the required consent before recording.
+> **Use a separate test account.** The original and native apps share settings and recordings. Review retention, audio archiving and cloud settings before opening real recordings. Obtain the required consent before recording.
+
+## Source code
+
+The `main` branch contains the native [C++ implementation](native/). The [CMake project](native/CMakeLists.txt) builds the desktop app and CLI. For comparison, the previous implementation is available on the [`reference/pre-native` branch](https://github.com/parallaxiserror/ScribaDev/tree/reference/pre-native).

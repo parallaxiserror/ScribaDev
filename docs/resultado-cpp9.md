@@ -1,4 +1,4 @@
-# ScribaDev nativo · Validação no Windows e macOS Intel
+# ScribaDev nativo · Validação no Windows e macOS
 
 O motor local padrão é o whisper.cpp. O TinyASR é um plugin opcional a partir da versão 1.4.28-native.2. O padrão para um perfil sem configuração é `large-v3-turbo`. O assistente recomenda o modelo de acordo com a GPU, a memória e a CPU e preserva uma escolha explícita já salva. O pacote padrão não contém pesos do Whisper. A prévia ao vivo usa o modelo local configurado, instalado pelo assistente ou pela CLI. Para usar o Turbo sem rede, gere o pacote com `-BundleTurbo` no Windows ou `BUNDLE_TURBO=ON` no macOS. Veja o [guia de compilação e migração](desktop-nativo.md).
 
@@ -78,7 +78,9 @@ Nos perfis de teste do Windows, o `doctor` das três versões confirmou TinyASR,
 
 No [macOS Intel](https://github.com/parallaxiserror/ScribaDev/actions/runs/52800071024/job/163434990977), os 14 testes passaram em 112,69 s. O diagnóstico detectou Metal e CPU. O runner verificou o DMG, o download real, o reconhecimento em português nas duas faixas, a diarização e a invalidação do cache. A preparação do TinyASR levou 563 ms e a mediana de cinco transcrições com o modelo em memória foi 1.129,76 ms. A comparação com o binário embarcado e com Whisper Tiny foi executada no Windows.
 
-O [job macOS 26 para Apple Silicon](https://github.com/parallaxiserror/ScribaDev/actions/runs/52800071024/job/163434991267) foi cancelado pelo GitHub por falta de capacidade de execução ARM64, sem iniciar nenhuma etapa. O plugin universal contém as duas arquiteturas. A pré-release .3 do aplicativo inclui somente a edição Intel para macOS.
+No [macOS 26 em Apple Silicon](https://github.com/parallaxiserror/ScribaDev/actions/runs/52800071024/job/163458391682), a reexecução do mesmo commit da tag `v1.4.28-native.3` passou nos 14 testes em 31,71 s. A primeira tentativa tinha sido cancelada por falta de capacidade do GitHub. A CLI retornou `UI OK`, o `doctor` detectou Metal e CPU e o Whisper transcreveu duas faixas com Metal sem recorrer à CPU. O TinyASR foi baixado sob demanda. O teste confirmou TinyLID em português nas duas faixas, diarização, reutilização do motor e rejeição dos componentes adulterados. A preparação levou 178 ms e a mediana das cinco transcrições com o motor carregado foi 509,25 ms nesse runner.
+
+O [DMG para Apple Silicon](https://github.com/parallaxiserror/ScribaDev/releases/download/v1.4.28-native.3/ScribaDev-Nativo-1.4.28-native.3-arm64.dmg) passou no `hdiutil verify`. O aplicativo tem assinatura local ad hoc, sem notarização. A inspeção dos cabeçalhos Mach-O confirmou ARM64 em `ScribaDevApp`, `scribadev` e `libscriba_desktop.dylib`. As 20 dependências nativas verificadas incluem ARM64 e x86_64. O [SHA-256 do DMG](https://github.com/parallaxiserror/ScribaDev/releases/download/v1.4.28-native.3/ScribaDev-Nativo-1.4.28-native.3-arm64.dmg.sha256) é `40a6207b83a7ed8f1d4241ace2aed6acb18114dac48d685eeaf1f2adb2df8497`.
 
 ## Versão 1.4.28-native.2 · Plugin sob demanda
 
@@ -171,4 +173,4 @@ Na [revisão publicada](https://github.com/parallaxiserror/ScribaDev/actions/run
 
 ## Validações pendentes
 
-Ainda faltam chamadas reais com dispositivos, migração de perfis acústicos históricos, provedores externos em produção, instaladores assinados e atualização em máquina limpa. No macOS, as permissões, o áudio do sistema, a paridade visual e o comportamento em Apple Silicon exigem validação em hardware de destino.
+Ainda faltam chamadas reais com dispositivos, migração de perfis acústicos históricos, provedores externos em produção, instaladores assinados e atualização em máquina limpa. No macOS, as permissões, o áudio do sistema em chamadas reais e a paridade visual ainda exigem validação interativa em hardware de destino.

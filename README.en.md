@@ -5,10 +5,11 @@
 This fork provides a desktop app and CLI built with **C++20, Qt 6 and whisper.cpp**. The standard package ships without transcription weights and requires no Python runtime.
 
 - **Windows x64** · [Installer](https://github.com/parallaxiserror/ScribaDev/releases/download/v1.4.28-native.3/ScribaDev-Nativo-1.4.28-native.3-setup.exe) · [Portable CPU ZIP](https://github.com/parallaxiserror/ScribaDev/releases/download/v1.4.28-native.3/ScribaDev-v1.4.28-native.3-Windows-x64-CPU.zip) · [Portable CUDA ZIP](https://github.com/parallaxiserror/ScribaDev/releases/download/v1.4.28-native.3/ScribaDev-v1.4.28-native.3-Windows-x64-CUDA.zip)
+- **macOS Apple Silicon** · [DMG ARM64](https://github.com/parallaxiserror/ScribaDev/releases/download/v1.4.28-native.3/ScribaDev-Nativo-1.4.28-native.3-arm64.dmg) · [SHA-256](https://github.com/parallaxiserror/ScribaDev/releases/download/v1.4.28-native.3/ScribaDev-Nativo-1.4.28-native.3-arm64.dmg.sha256)
 - **macOS Intel** · [DMG x86_64](https://github.com/parallaxiserror/ScribaDev/releases/download/v1.4.28-native.3/ScribaDev-Nativo-1.4.28-native.3-x86_64.dmg)
-- **SHA-256** · [Verify downloads](https://github.com/parallaxiserror/ScribaDev/releases/download/v1.4.28-native.3/SHA256SUMS.txt)
+- **SHA-256** · [Verify Windows and Intel Mac downloads](https://github.com/parallaxiserror/ScribaDev/releases/download/v1.4.28-native.3/SHA256SUMS.txt)
 
-On Windows, run the installer or extract the full ZIP and launch `ScribaDevApp.exe`. The CUDA package targets NVIDIA compute capability 8.9, such as the RTX 4070, and requires a CUDA 13.5 compatible driver. On Intel Macs, drag the app from the DMG into Applications. The Windows installer is unsigned. The Mac app uses an ad hoc signature and is not notarized. This preview has no validated ARM64 build for Apple Silicon.
+On Windows, run the installer or extract the full ZIP and launch `ScribaDevApp.exe`. The CUDA package targets NVIDIA compute capability 8.9, such as the RTX 4070, and requires a CUDA 13.5 compatible driver. On Mac, choose ARM64 for Apple Silicon or x86_64 for Intel. Drag the app to Applications. The Windows installer is unsigned. The Mac app uses an ad hoc signature and is not notarized.
 
 The setup wizard recommends a model based on CPU, memory and GPU. It downloads the selected model and preserves existing preferences. The default for an unconfigured profile is `large-v3-turbo`. Install the model before starting live transcription or working offline.
 

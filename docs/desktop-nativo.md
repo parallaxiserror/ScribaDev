@@ -1,15 +1,15 @@
 # ScribaDev nativo · C++20 e Qt 6
 
-[**Baixar a versão nativa**](https://github.com/parallaxiserror/ScribaDev/releases/tag/v1.4.28-native.3) · [Validação no Windows](resultado-cpp9.md) · [Compilações do fork](https://github.com/parallaxiserror/ScribaDev/actions/workflows/native.yml)
+[**Baixar a versão nativa**](https://github.com/parallaxiserror/ScribaDev/releases/tag/v1.4.28-native.3) · [Validação no Windows e macOS](resultado-cpp9.md) · [Compilações do fork](https://github.com/parallaxiserror/ScribaDev/actions/workflows/native.yml)
 
 ## Primeira execução
 
 1. Na página da versão, escolha o pacote do seu sistema em **Assets**. `Source code` contém os arquivos para compilação. O ZIP portátil do Windows inclui o aplicativo e a CLI. Extraia a pasta completa.
-2. Use uma conta de teste se já possui gravações. No Windows, execute `ScribaDevApp.exe`. No Mac, abra `ScribaDev-Nativo.app` se houver pacote disponível para sua arquitetura.
+2. Use uma conta de teste se já possui gravações. No Windows, execute `ScribaDevApp.exe`. No Mac, escolha ARM64 para Apple Silicon ou x86_64 para Intel e arraste `ScribaDev-Nativo.app` para Aplicativos.
 3. No assistente, confira a recomendação de hardware e instale o modelo de transcrição. O pacote padrão vem sem pesos do Whisper. Só é possível transcrever localmente sem internet depois de instalar o modelo.
 4. Para conferir a instalação, abra um terminal na pasta do executável e execute `./scribadev.exe doctor` no Windows. A linha **Arquivo** indica se o modelo configurado está disponível. No Mac, a CLI fica em `Contents/MacOS/scribadev` no pacote do aplicativo.
 
-A pré-release é experimental. O instalador Windows não tem assinatura digital. Antes de executar um arquivo baixado, compare seu hash com o valor correspondente em `SHA256SUMS.txt` da release usando `Get-FileHash -Algorithm SHA256 .\NOME_DO_ARQUIVO` no PowerShell ou `shasum -a 256 NOME_DO_ARQUIVO` no macOS.
+A pré-release é experimental. O instalador Windows não tem assinatura digital. Antes de executar um arquivo baixado, compare seu hash com o valor em `SHA256SUMS.txt` (Windows e Mac Intel) ou no arquivo `.sha256` (Apple Silicon) usando `Get-FileHash -Algorithm SHA256 .\NOME_DO_ARQUIVO` no PowerShell ou `shasum -a 256 NOME_DO_ARQUIVO` no macOS.
 
 ## TinyASR e TinyLID
 
@@ -72,6 +72,8 @@ Use `scribadev components --cuda` para verificar a disponibilidade do plugin. A 
 Extraia a pasta inteira do pacote portátil antes de abrir **ScribaDevApp.exe**. O executável de terminal é **scribadev.exe**. Mantenha os arquivos Qt6Core, Qt6Widgets, Qt6Gui, Qt6Svg, Qt6Network e scriba_desktop, as pastas de plugins, os recursos e a pasta `models` ao lado dos executáveis. Ela contém componentes de detecção de fala e identificação de locutores. Os pesos do Whisper baixados pelo assistente ficam no perfil do usuário.
 
 ## macOS
+
+Em **Sobre Este Mac**, escolha o [pacote ARM64](https://github.com/parallaxiserror/ScribaDev/releases/download/v1.4.28-native.3/ScribaDev-Nativo-1.4.28-native.3-arm64.dmg) se aparecer um chip Apple e o pacote x86_64 se aparecer um processador Intel. Para conferir a integridade do download ARM64, salve também o [arquivo de verificação](https://github.com/parallaxiserror/ScribaDev/releases/download/v1.4.28-native.3/ScribaDev-Nativo-1.4.28-native.3-arm64.dmg.sha256) na mesma pasta e execute nela `shasum -a 256 -c ScribaDev-Nativo-1.4.28-native.3-arm64.dmg.sha256`.
 
 A versão mínima prevista é macOS 14.2. Use Xcode com as ferramentas de linha de comando e CMake. A geração de DMG requer um Mac. O script verifica a imagem com `hdiutil verify`. Se a criação ou a verificação da imagem falhar nas três tentativas, o script gera um ZIP com `ditto`, extrai o aplicativo e verifica novamente a assinatura local e a interface.
 

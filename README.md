@@ -5,10 +5,11 @@
 Este fork oferece o aplicativo e a CLI em **C++20, Qt 6 e whisper.cpp**. O pacote padrão não inclui pesos de transcrição nem exige Python.
 
 - **Windows x64** · [Instalador](https://github.com/parallaxiserror/ScribaDev/releases/download/v1.4.28-native.3/ScribaDev-Nativo-1.4.28-native.3-setup.exe) · [ZIP portátil para CPU](https://github.com/parallaxiserror/ScribaDev/releases/download/v1.4.28-native.3/ScribaDev-v1.4.28-native.3-Windows-x64-CPU.zip) · [ZIP portátil para CUDA](https://github.com/parallaxiserror/ScribaDev/releases/download/v1.4.28-native.3/ScribaDev-v1.4.28-native.3-Windows-x64-CUDA.zip)
+- **macOS Apple Silicon** · [DMG ARM64](https://github.com/parallaxiserror/ScribaDev/releases/download/v1.4.28-native.3/ScribaDev-Nativo-1.4.28-native.3-arm64.dmg) · [SHA-256](https://github.com/parallaxiserror/ScribaDev/releases/download/v1.4.28-native.3/ScribaDev-Nativo-1.4.28-native.3-arm64.dmg.sha256)
 - **macOS Intel** · [DMG x86_64](https://github.com/parallaxiserror/ScribaDev/releases/download/v1.4.28-native.3/ScribaDev-Nativo-1.4.28-native.3-x86_64.dmg)
-- **SHA-256** · [Verificar os downloads](https://github.com/parallaxiserror/ScribaDev/releases/download/v1.4.28-native.3/SHA256SUMS.txt)
+- **SHA-256** · [Verificar Windows e Mac Intel](https://github.com/parallaxiserror/ScribaDev/releases/download/v1.4.28-native.3/SHA256SUMS.txt)
 
-No Windows, use o instalador ou extraia o ZIP inteiro e abra `ScribaDevApp.exe`. A edição CUDA foi compilada para GPUs NVIDIA de arquitetura 8.9, como a RTX 4070, e requer driver compatível com CUDA 13.5. No Mac Intel, arraste o aplicativo do DMG para Aplicativos. O instalador do Windows não é assinado e o app para Mac tem assinatura local ad hoc, sem notarização. A pré-release ainda não inclui um binário ARM64 validado para Apple Silicon.
+No Windows, use o instalador ou extraia o ZIP inteiro e abra `ScribaDevApp.exe`. A edição CUDA foi compilada para GPUs NVIDIA de arquitetura 8.9, como a RTX 4070, e requer driver compatível com CUDA 13.5. No Mac, escolha ARM64 para Apple Silicon ou x86_64 para Intel. Arraste o aplicativo para Aplicativos. O instalador do Windows não é assinado e o app para Mac tem assinatura local ad hoc, sem notarização.
 
 O assistente recomenda um modelo conforme a CPU, a memória e a GPU. Ele baixa o modelo escolhido e preserva a escolha existente. O padrão sem configuração é `large-v3-turbo`. Instale o modelo antes de usar a prévia ao vivo ou de trabalhar sem internet.
 

@@ -49,6 +49,10 @@ O pacote gerou 360 imagens de 45 estados com quatro temas nas escalas de 100% e 
 
 [Contagens de pixels por tela](comparacao-visual-cpp9.csv). Na medição anterior, 332 imagens coincidiam. A identificação da versão na tela inicial e durante a gravação acrescentou 16 diferenças. O conteúdo das demais telas varia com os componentes nativos disponíveis e a configuração da diarização local. A comparação visual não determina o percentual de funcionalidades implementadas.
 
+## macOS Intel
+
+O [primeiro teste em macOS Intel](https://github.com/parallaxiserror/ScribaDev/actions/runs/52760523222/job/163299809010) passou nos 14 casos em 142,02 s. O aplicativo empacotado retornou `UI OK`, e o teste de transcrição usou Metal sem retornar à CPU. A criação da imagem de disco falhou com `Resource busy`. O script passou a repetir a operação, verificar a imagem e oferecer um ZIP verificado caso o DMG continue indisponível.
+
 ## Validações pendentes
 
-Ainda faltam chamadas reais com dispositivos, migração de perfis acústicos históricos, provedores externos em produção, instaladores assinados e atualização em máquina limpa. O macOS exige validação própria de compilação, permissões, áudio do sistema, aceleração Metal, interface e DMG. Os resultados acima se referem ao pacote Windows em CPU.
+Ainda faltam chamadas reais com dispositivos, migração de perfis acústicos históricos, provedores externos em produção, instaladores assinados e atualização em máquina limpa. No macOS, as permissões, o áudio do sistema, a paridade visual e o comportamento em Apple Silicon exigem validação em hardware de destino.

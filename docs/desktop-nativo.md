@@ -47,7 +47,7 @@ Extraia a pasta inteira do pacote portátil antes de abrir **ScribaDevApp.exe**.
 
 ## macOS
 
-A versão mínima prevista é macOS 14.2. Use Xcode com as ferramentas de linha de comando e CMake. A geração de DMG requer um Mac. Esse fluxo ainda precisa ser executado e validado no sistema de destino.
+A versão mínima prevista é macOS 14.2. Use Xcode com as ferramentas de linha de comando e CMake. A geração de DMG requer um Mac. O script verifica a imagem com `hdiutil verify`. Se a criação ou a verificação da imagem falhar nas três tentativas, o script gera um ZIP com `ditto`, extrai o aplicativo e verifica novamente a assinatura local e a interface.
 
 ```bash
 bash installer/macos/build-native.sh

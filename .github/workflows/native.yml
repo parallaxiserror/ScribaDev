@@ -55,6 +55,7 @@ jobs:
           path: |
             dist/cpp9
             installer/macos/out/*.dmg
+            installer/macos/out/*.zip
       - name: Gerar e testar o instalador nativo
         if: runner.os == 'Windows' && github.ref == 'refs/heads/main'
         shell: pwsh

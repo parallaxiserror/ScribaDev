@@ -85,6 +85,13 @@ O script prepara o SDK, gera o bundle, usa macdeployqt, aplica assinatura local 
 
 O Metal é habilitado por padrão, com os shaders incorporados à biblioteca. Use `SCRIBA_METAL=OFF` para uma compilação em CPU ou `BUNDLE_TURBO=ON` para incluir o modelo completo. O script testa a inferência com Metal quando o diagnóstico o detecta e o modelo de teste foi preparado conforme a seção de testes. Para exigir essa verificação, prepare primeiro o modelo de teste e use `REQUIRE_METAL=ON bash installer/macos/build-native.sh`. Para repetir o teste isolado, execute `build/metal8/check-speech tests/fixtures/reuniao_exemplo "$PWD/build/speech/ggml-tiny.bin" metal`. Esse comando falha se a inferência voltar à CPU.
 
+## Novidades da v1.5
+
+- `scribadev live --desde 10m --json` consulta a reunião em andamento. Use `--pasta PASTA` para ler os arquivos de prévia de outra reunião. A janela aceita segundos, minutos ou horas. Sem unidade, o valor indica minutos. O comando lê as trilhas de microfone e áudio do sistema geradas por **Transcrever ao vivo**. Os códigos de saída são 0 para consulta concluída, 1 para nenhuma reunião em andamento, 2 para parâmetros inválidos e 3 para prévia indisponível.
+- O painel de transcrição acompanha as novas falas. Role para cima para reler um trecho e volte ao fim para retomar o acompanhamento.
+- Em **Apontamentos**, escolha **hora extra** ou **horas a compensar**. A CLI aceita `timesheet add --extra` ou `timesheet add --compensar`. A coluna H do XLSX preserva a categoria. No agrupamento, hora extra tem prioridade.
+- **Antes de atualizar**, salve uma cópia do perfil com o aplicativo fechado. Ao abrir os apontamentos, o banco migra para o esquema 4. As versões que só aceitam o esquema 3 não conseguem reabrir o banco migrado. Para retornar a uma delas, use a cópia anterior.
+
 ## Uso e diagnóstico
 
 ```powershell
@@ -104,7 +111,7 @@ O perfil sem modelo configurado usa `large-v3-turbo`. Um modelo salvo explicitam
 
 Ative a diarização nas preferências se quiser identificar as vozes remotas. A análise é local em CPU, usa modelos ONNX e pode ser adiada enquanto o computador estiver na bateria. A opção `--speakers N` grava o número de vozes remotas no registro da reunião. Para conferir os arquivos instalados, use `scribadev components --voices`. A leitura de FLAC e Opus foi acrescentada à transcrição de reuniões antigas. A gravação de trabalho é WAV. Depois do processamento em uma pasta gerenciada, `audio.archive_format` permite `wav`, `flac` ou `opus` (padrão). A conversão usa mono a 16 kHz e valida os arquivos antes de enviar os WAVs à lixeira. Se precisar preservar a taxa e os canais originais, deixe `audio.keep_audio = true` e `audio.archive_format = "wav"`. O corte preserva o original.
 
-O desktop verifica as versões `vX.Y.Z-native.N` no [fork](https://github.com/parallaxiserror/ScribaDev/releases). Versões do projeto original não são oferecidas como atualização da variante nativa. A retenção automática volta a seguir os intervalos configurados após o início do aplicativo e a cada seis horas. Em `[audio]`, defina `retention_days = 0` para preservar reuniões normais e `prints_retention_days = 0` para preservar capturas. Gravações marcadas como teste são tratadas separadamente após 24 horas. O processo usa a lixeira. Para avaliar as gravações normais antes de abrir o desktop, use `scribadev purge --dry-run`.
+A partir da v1.5, o desktop consulta as [releases do fork](https://github.com/parallaxiserror/ScribaDev/releases) e oferece versões estáveis `vX.Y` ou `vX.Y.Z` com pacote `ScribaDev-Nativo-`. As pré-releases antigas só reconhecem tags `vX.Y.Z-native.N`. Faça a primeira atualização para a v1.5 manualmente. A retenção automática volta a seguir os intervalos configurados após o início do aplicativo e a cada seis horas. Em `[audio]`, defina `retention_days = 0` para preservar reuniões normais e `prints_retention_days = 0` para preservar capturas. Gravações marcadas como teste são tratadas separadamente após 24 horas. O processo usa a lixeira. Para avaliar as gravações normais antes de abrir o desktop, use `scribadev purge --dry-run`.
 
 Para manter o processamento local, use `whisper.engine = "local"` e desative o resumo externo ou configure o Ollama local. A modalidade `cloud` transmite áudio e vocabulário ao provedor configurado. Os recursos de resumo e chat podem transmitir texto ao provedor selecionado. Verifique essas opções em perfis migrados antes de usar gravações reais.
 

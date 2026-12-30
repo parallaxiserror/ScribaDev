@@ -1,8 +1,33 @@
 # ScribaDev nativo · Validação no Windows e macOS Intel
 
-O motor local é o whisper.cpp. O padrão para um perfil sem configuração é `large-v3-turbo`. O assistente recomenda o modelo de acordo com a GPU, a memória e a CPU e preserva uma escolha explícita já salva. O pacote padrão não contém pesos do Whisper. A prévia ao vivo usa o modelo local configurado, instalado pelo assistente ou pela CLI. Para usar o Turbo sem rede, gere o pacote com `-BundleTurbo` no Windows ou `BUNDLE_TURBO=ON` no macOS. Veja o [guia de compilação e migração](desktop-nativo.md).
+O motor local padrão é o whisper.cpp. O TinyASR é um plugin opcional a partir da versão 1.4.28-native.2. O padrão para um perfil sem configuração é `large-v3-turbo`. O assistente recomenda o modelo de acordo com a GPU, a memória e a CPU e preserva uma escolha explícita já salva. O pacote padrão não contém pesos do Whisper. A prévia ao vivo usa o modelo local configurado, instalado pelo assistente ou pela CLI. Para usar o Turbo sem rede, gere o pacote com `-BundleTurbo` no Windows ou `BUNDLE_TURBO=ON` no macOS. Veja o [guia de compilação e migração](desktop-nativo.md).
 
 **Use uma conta de teste.** A instalação experimental compartilha dados e preferências com a versão atual. Revise as opções de retenção, arquivamento e serviços externos antes de usar reuniões reais. Para preservar os WAVs, defina `keep_audio = true` e `archive_format = "wav"` em `[audio]`. A retenção das reuniões regulares é configurada separadamente e pode ser desativada com `retention_days = 0`. Reuniões marcadas como teste seguem outra regra, de 24 horas.
+
+## Versão 1.4.28-native.2 · Plugin sob demanda
+
+A [compilação do plugin](https://github.com/parallaxiserror/ScribaDev/actions/runs/52793082729) validou a API 10 e os símbolos necessários no Windows x64 e no macOS Intel. O arquivo universal contém as arquiteturas x86_64 e arm64. Os sete [arquivos publicados](https://github.com/parallaxiserror/ScribaDev/releases/tag/tinyasr-api10-r1) tiveram seus hashes conferidos. Cada plataforma baixa seis deles, incluindo as licenças. O download soma 37,31 MiB no Windows e 38,70 MiB no Mac.
+
+No Windows 11 x64, a suíte local de CPU passou nos 17 testes em 17,61 s. Em uma pasta sem Qt, o CTest identificou as bibliotecas ausentes e bloqueou o teste visual antes da inicialização. O teste de cancelamento da janela de download preservou as configurações. O FTLC compilou a verificação do núcleo e a ferramenta WAV.
+
+O teste com o ZIP extraído usou um perfil vazio e o PATH restrito ao Windows. A CLI baixou, verificou e instalou os arquivos. O TinyLID detectou português nos dois canais. A transcrição continha os rótulos de microfone e participante remoto, com dados de diarização. A verificação rejeitou adulterações dos componentes, inclusive substituições de mesmo tamanho da biblioteca e do TinyLID. Também testamos a instalação por pasta local.
+
+A [validação do Windows no GitHub](https://github.com/parallaxiserror/ScribaDev/actions/runs/52794178134/job/163414897370) passou nos 16 testes em 18,53 s e confirmou o fluxo com o plugin e a instalação silenciosa. O teste adicional da suíte local usa uma gravação com dois locutores.
+
+O [macOS Intel no GitHub](https://github.com/parallaxiserror/ScribaDev/actions/runs/52794178134/job/163414896811) passou nos 14 testes em 130,19 s. O runner verificou o DMG, carregou o plugin publicado e confirmou o português nos dois canais, a transcrição, a diarização e as verificações de integridade. O binário universal do plugin inclui ARM64, mas esse teste carregou a versão x86_64. O GitHub cancelou o [job Apple Silicon](https://github.com/parallaxiserror/ScribaDev/actions/runs/52794178134/job/163414897357) sem iniciar nenhuma etapa por falta de capacidade de execução ARM64. A pré-release do aplicativo para Mac inclui somente a edição Intel.
+
+A edição CUDA para arquitetura 8.9 levou 7 min 26 s na etapa Ninja com seis tarefas, sem contar configuração e testes. A suíte local passou nos 18 testes em 18,32 s, incluindo o modo sem CUDA. O diagnóstico do pacote reconheceu a NVIDIA GeForce RTX 4070 Laptop GPU. O TinyASR continua usando CPU em ambas as edições.
+
+### Tempo de transcrição em CPU
+
+Usamos o mesmo pacote portátil no Intel Core Ultra 9 185H e o áudio sintético de 20,26 s em `tests/fixtures/reuniao_exemplo/mic.wav`. Cada medição inclui iniciar a CLI, carregar o motor, executar `transcribe --cpu` e gravar os resultados. Os modelos já estavam instalados, com resumo desativado e áudio WAV. Após uma execução de aquecimento por motor, alternamos a ordem e calculamos a mediana de cinco execuções por cenário.
+
+| Cenário | Whisper Tiny | TinyASR | Redução de tempo |
+| --- | ---: | ---: | ---: |
+| Microfone, português fixo e diarização desativada | 1.046,2 ms | 888,3 ms | 15,1% |
+| Dois canais, idioma automático e diarização ativada | 6.112,2 ms | 5.595,1 ms | 8,5% |
+
+No segundo cenário, duplicamos o microfone em `loopback.wav` para verificar o processamento simultâneo de faixas. Isso limita as conclusões sobre reuniões reais ou a qualidade da separação de pessoas. O [FLEURS em português](https://dkaraush.github.io/tinyasr/benchmark.html) exibido no aplicativo é uma avaliação externa de precisão. Os tempos acima medem o desempenho local.
 
 ## Validação da integração no fork
 

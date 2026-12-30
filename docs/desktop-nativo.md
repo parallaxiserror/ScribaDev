@@ -1,6 +1,6 @@
 # ScribaDev nativo · C++20 e Qt 6
 
-[**Baixar a versão nativa**](https://github.com/parallaxiserror/ScribaDev/releases/tag/v1.4.28-native.1) · [Validação no Windows](resultado-cpp9.md) · [Compilações do fork](https://github.com/parallaxiserror/ScribaDev/actions/workflows/native.yml)
+[**Baixar a versão nativa**](https://github.com/parallaxiserror/ScribaDev/releases/tag/v1.4.28-native.2) · [Validação no Windows](resultado-cpp9.md) · [Compilações do fork](https://github.com/parallaxiserror/ScribaDev/actions/workflows/native.yml)
 
 ## Primeira execução
 

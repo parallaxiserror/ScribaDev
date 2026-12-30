@@ -27,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-15, macos-26-intel]
+        os: [windows-latest, macos-26, macos-26-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -52,7 +52,8 @@ jobs:
         shell: pwsh
         run: |
           $cli = if ($IsWindows) { 'dist/cpp9/scribadev/scribadev.exe' } else { 'dist/native-macos/ScribaDev-Nativo.app/Contents/MacOS/scribadev' }
-          cmake "-Dcli=$((Resolve-Path $cli).Path)" -Ddiarization=ON -P tools/tinyasr-flow.cmake
+          $session = if ($IsWindows) { 'build/release9/Release/check-tiny-session.exe' } else { 'build/metal8/check-tiny-session' }
+          cmake "-Dcli=$((Resolve-Path $cli).Path)" "-Dsession_test=$((Resolve-Path $session).Path)" -Ddiarization=ON -P tools/tinyasr-flow.cmake
           if ($LASTEXITCODE) { throw 'Falha na validação do plugin opcional' }
       - uses: actions/upload-artifact@v4
         with:

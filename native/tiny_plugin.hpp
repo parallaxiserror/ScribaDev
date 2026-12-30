@@ -1,10 +1,11 @@
 #pragma once
 
-#include <QCryptographicHash>
+#include <QByteArrayView>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <array>
+#include <memory>
 #include <stdexcept>
 
 namespace scriba::pure::tiny {
@@ -46,29 +47,18 @@ inline QString folder(const QString& profile) {
 inline QString modelFile(const QString& dir) {
     return QDir(dir).filePath(assets[1].name);
 }
-inline bool validFile(const QString& dir,const Asset& asset,bool verify) {
-    const QFileInfo info(dir, QString::fromLatin1(asset.name));
-    if (!info.isFile() || info.isSymLink() || info.size()!=asset.size) return false;
-    if (!verify) return true;
-    QFile input(info.absoluteFilePath());
-    QCryptographicHash hash(QCryptographicHash::Sha256);
-    return input.open(QIODevice::ReadOnly) && hash.addData(&input) && hash.result().toHex()==asset.sha;
-}
-inline QString installed(const QString& profile,bool verify=false) {
-    const auto dir=folder(profile);
-    if (QFileInfo(dir).isSymLink()) return {};
-    for (const auto& asset : assets)
-        if (!validFile(dir,asset,verify)) return {};
-    return modelFile(dir);
-}
-inline QString verifiedLibrary(const QString& modelPath) {
-    const auto dir=QFileInfo(modelPath).absolutePath();
-    if (QFileInfo(modelPath).absoluteFilePath()!=modelFile(dir) || QFileInfo(dir).isSymLink())
-        throw std::runtime_error("Caminho de modelo TinyASR inválido.");
-    for (const auto& asset : assets)
-        if (!validFile(dir,asset,true))
-            throw std::runtime_error(std::string("Arquivo TinyASR ausente ou alterado: ")+asset.name+
-                ". Reinstale com scribadev components --model tinyasr.");
-    return QDir(dir).filePath(assets[0].name);
-}
+using Identity=std::array<quint64,4>;
+using Snapshot=std::array<Identity,assets.size()>;
+struct VerifiedPackage {
+    QString library;
+#ifdef Q_OS_WIN
+    std::shared_ptr<void> libraryLock;
+#endif
+    Snapshot ids{};
+    QByteArray asr,vad,lid;
+};
+QByteArray sha256(QByteArrayView data);
+bool snapshot(const QString& dir,Snapshot& ids);
+QString installed(const QString& profile,bool verify=false);
+VerifiedPackage verifyPackage(const QString& path,bool automatic);
 } // namespace scriba::pure::tiny

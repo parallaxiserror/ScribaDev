@@ -29,7 +29,7 @@ class Api {
     // Hold one explicit load reference for as long as any decoder, session
     // or model uses these function pointers, also during stack unwinding.
     struct Library : QLibrary {
-        explicit Library(const QString& model) : QLibrary(verifiedLibrary(model)) {
+        explicit Library(const QString& model) : QLibrary(model) {
             setLoadHints(QLibrary::ResolveAllSymbolsHint);
             if (!load()) throw std::runtime_error(("Não foi possível carregar o plugin TinyASR: " + errorString()).toStdString());
         }
@@ -44,14 +44,14 @@ class Api {
     }
 
 public:
-    explicit Api(const QString& model) : library(model) {
+    explicit Api(const VerifiedPackage& package) : library(package.library) {
         if (tinyasr_version()!=10)
             throw std::runtime_error("Versão incompatível do plugin TinyASR. Instale a versão para a API 10.");
     }
 
 #define SCRIBA_TINY_IMPORT(name, signature) std::add_pointer_t<signature> name = resolve<signature>(#name)
     SCRIBA_TINY_IMPORT(tinyasr_version, uint32_t());
-    SCRIBA_TINY_IMPORT(tinyasr_load_file, tinyasr_models*(const char*,const char*,char*,size_t));
+    SCRIBA_TINY_IMPORT(tinyasr_load, tinyasr_models*(const uint8_t*,size_t,const uint8_t*,size_t,char*,size_t));
     SCRIBA_TINY_IMPORT(tinyasr_free, void(tinyasr_models*));
     SCRIBA_TINY_IMPORT(tinyasr_set_threads, void(tinyasr_models*,uint32_t));
     SCRIBA_TINY_IMPORT(tinyasr_file_new, tinyasr_file*(const tinyasr_models*,const char*,uint32_t,char*,size_t));
@@ -103,33 +103,41 @@ private:
     std::unique_ptr<tinyasr_models, decltype(api.tinyasr_free)> asr{nullptr,api.tinyasr_free};
     std::unique_ptr<TinylidModel, decltype(api.tinylid_free)> lid{nullptr,api.tinylid_free};
     QByteArray language;
-    static QByteArray read(const QString& path) {
-        QFile input(path);
-        if (!input.open(QIODevice::ReadOnly) || input.size()>16*1024*1024)
-            throw std::runtime_error(("Modelo TinyASR ausente ou inválido: "+path).toStdString());
-        return input.readAll();
+    int workers=0;
+    static const uint8_t* raw(const QByteArray& b) {
+        return reinterpret_cast<const uint8_t*>(b.constData());
     }
 public:
-    Model(const QString& path, QString code, int threads) : api(path) {
-        const QDir dir=QFileInfo(path).dir();
-        const auto vad=dir.filePath("silero_vad.onnx");
-        char error[512]{};
-        asr.reset(api.tinyasr_load_file(path.toUtf8().constData(),vad.toUtf8().constData(),error,sizeof error));
-        if (!asr) throw std::runtime_error(std::string("TinyASR: ")+error);
-        const auto count=std::clamp(threads,1,32);
-        api.tinyasr_set_threads(asr.get(),count);
-        language=code.trimmed().toLower().replace('_','-').section('-',0,0).toUtf8();
-        if (language.isEmpty() || language=="auto") {
-            language.clear();
-            const auto bytes=read(dir.filePath("tinylid.bin"));
-            const auto data=read(vad);
-            lid.reset(api.tinylid_load(reinterpret_cast<const uint8_t*>(bytes.data()),bytes.size()));
-            if (!lid || api.tinylid_set_vad(lid.get(),reinterpret_cast<const uint8_t*>(data.data()),data.size())!=0)
-                throw std::runtime_error("Não foi possível inicializar a identificação de idioma do TinyASR.");
-            api.tinylid_set_threads(lid.get(),count);
-        } else if (language!="pt" && language!="es" && language!="it" && language!="en") {
+    const Snapshot ids;
+    static QByteArray normalize(QString code) {
+        auto lang=code.trimmed().toLower().replace('_','-').section('-',0,0).toUtf8();
+        if (lang=="auto") lang.clear();
+        if (!lang.isEmpty() && lang!="pt" && lang!="es" && lang!="it" && lang!="en")
             throw std::runtime_error("O plugin TinyASR reconhece português, espanhol, italiano e inglês. Selecione outro modelo para este idioma.");
+        return lang;
+    }
+    Model(VerifiedPackage package,const QByteArray& code,int threads)
+        : api(package), language(code), ids(package.ids) {
+        char error[512]{};
+        asr.reset(api.tinyasr_load(raw(package.asr),package.asr.size(),raw(package.vad),
+                                   package.vad.size(),error,sizeof error));
+        if (!asr) throw std::runtime_error(std::string("TinyASR: ")+error);
+        package.asr.clear();
+        if (language.isEmpty()) {
+            lid.reset(api.tinylid_load(raw(package.lid),package.lid.size()));
+            if (!lid || api.tinylid_set_vad(lid.get(),raw(package.vad),package.vad.size())!=0)
+                throw std::runtime_error("Não foi possível inicializar a identificação de idioma do TinyASR.");
         }
+        configure(code,threads);
+    }
+    // Only while idle, before creating a new file decoder or live session.
+    void configure(const QByteArray& code,int threads) {
+        language=code;
+        const int count=std::clamp(threads,1,32);
+        if (count==workers) return;
+        api.tinyasr_set_threads(asr.get(),count);
+        if (lid) api.tinylid_set_threads(lid.get(),count);
+        workers=count;
     }
     auto get() const { return asr.get(); }
     bool automatic() const { return bool(lid); }

@@ -158,12 +158,11 @@ struct Download {
 };
 
 void storeFile(const Asset& a, QByteArray bytes,const QString& stage) {
-    auto hash=[](const QByteArray& b){return QCryptographicHash::hash(b,QCryptographicHash::Sha256).toHex();};
-    if (bytes.size()!=a.downloadSize() || hash(bytes)!=(a.packed?a.packedSha:a.sha))
+    if (bytes.size()!=a.downloadSize() || tiny::sha256(bytes)!=(a.packed?a.packedSha:a.sha))
         error("Tamanho ou SHA-256 inválido em "+a.remote());
     if (a.packed) {
         bytes=qUncompress(bytes);
-        if (bytes.size()!=a.size || hash(bytes)!=a.sha)
+        if (bytes.size()!=a.size || tiny::sha256(bytes)!=a.sha)
             error("Arquivo descompactado inválido: "+a.remote());
     }
     QSaveFile dest(QDir(stage).filePath(a.name));
@@ -196,7 +195,7 @@ QString install(const QString& profile, QWidget* owner, const QString& local) {
         transfer.received+=a.downloadSize();
     }
     // Keep broken installations recoverable and never overwrite an active file.
-    tiny::verifiedLibrary(tiny::modelFile(stage.path()));
+    tiny::verifyPackage(tiny::modelFile(stage.path()),false);
     QDir dir;
     const auto old=stage.path()+"-previous";
     const bool replacing=QFileInfo::exists(target);

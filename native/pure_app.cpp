@@ -353,7 +353,10 @@ class Desktop final:public QObject {
     void openActions() {guard([&]{show(actions(&window,t,profile.dir));});}
     void reload() {
         guard([&]{
+            auto cache=profile.speech.cache;
             profile=Profile(profile.dir);
+            if (profile.model=="tinyasr" && profile.speech.engine!="cloud")
+                profile.speech.cache=cache ? cache : createSpeechCache();
             poll.setInterval(profile.interval*1000);
             layout(); refresh();
         });
@@ -624,7 +627,12 @@ class Desktop final:public QObject {
     void enqueue(const QString& folder){
         if(queued.contains(folder))return;
         queued.insert(folder);sync();
-        auto model=profile.speech.engine=="cloud"?profile.speech.cloudModel:modelPath(profile.dir,profile.model,&window);
+        // A resident TinyASR model is checked by the worker. Only prompt on the UI
+        // thread when the plugin is absent, never hash all assets on every enqueue.
+        const bool localTiny=profile.speech.engine!="cloud" && profile.model=="tinyasr";
+        auto model=profile.speech.engine=="cloud"?profile.speech.cloudModel:
+            modelPath(profile.dir,profile.model,localTiny?nullptr:&window);
+        if (localTiny && model.isEmpty()) model=modelPath(profile.dir,profile.model,&window);
         if(model.isEmpty()){
             queued.remove(folder);sync();fail("Modelo "+profile.model+" indisponível. O áudio continua em "+folder);return;
         }
@@ -652,6 +660,17 @@ class Desktop final:public QObject {
                 const auto model=profile.model=="tinyasr" ? modelPath(profile.dir,profile.model,nullptr) : profile.model;
                 if(!model.isEmpty()) recorder.startLive(model,profile.speech);
                 else log("Prévia indisponível. Instale o plugin TinyASR para usar este modelo.");
+            }
+            // Live preview already warms this same cache on its own worker.
+            if (!profile.live && profile.model=="tinyasr" && profile.speech.engine!="cloud") {
+                jobs.start([opts=profile.speech] {
+                    try {
+                        prepareTinySpeech(modelPath(opts.profile,"tinyasr",nullptr),opts);
+                    } catch (const std::exception& e) {
+                        // Recording is independent. Final processing retries with full checks.
+                        qWarning("TinyASR: %s",e.what());
+                    }
+                });
             }
             log("Gravação iniciada");sync();
         });
@@ -809,6 +828,7 @@ public:
     Desktop(Profile p,bool test):profile(std::move(p)),trayMenu(ptr(&menu),"Iniciar com o sistema",
         {"Automático","Escuro (VS Code)","Escuro (Sublime)","Escuro (Claude)","Claro"}),testing(test) {
         jobs.setMaxThreadCount(1);
+        profile.speech.cache=createSpeechCache();
         moments.recording=[this]{return recorder.active();};
         moments.notify=[this](const QString& msg){log(msg);tray.showMessage("ScribaDev",msg);};
         window.setWindowTitle("ScribaDev v"+release);

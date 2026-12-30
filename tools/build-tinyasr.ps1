@@ -6,6 +6,7 @@ using namespace System.IO.Compression
 param(
     # Optional offline copy of the same upstream revision, never modified.
     [string]$Source,
+    [ValidateSet('thin','fat')][string]$Lto = 'thin',
     [string]$Output = 'build/tinyasr-dist'
 )
 $ErrorActionPreference = 'Stop'
@@ -89,7 +90,8 @@ try {
     cargo generate-lockfile --offline
     $targets = if ($IsWindows) { 'x86_64-pc-windows-msvc' } else { 'x86_64-apple-darwin', 'aarch64-apple-darwin' }
     foreach ($target in $targets) {
-        cargo rustc --offline --locked --release --features c-api --lib --crate-type cdylib --target $target --target-dir "$work/target"
+        # Keep runtime SIMD dispatch on x86 and NEON on arm64. Never tune to the build runner.
+        cargo --config "profile.release.lto=`"$Lto`"" rustc --offline --locked --release --features c-api --lib --crate-type cdylib --target $target --target-dir "$work/target"
     }
 } finally { Pop-Location }
 
@@ -125,7 +127,7 @@ public static class ScribaTinyTest {
 }
 '@
 [ScribaTinyTest]::Verify($plugin, @(
-    'tinyasr_load_file', 'tinyasr_free', 'tinyasr_set_threads',
+    'tinyasr_load', 'tinyasr_load_file', 'tinyasr_free', 'tinyasr_set_threads',
     'tinyasr_file_new', 'tinyasr_file_set_context', 'tinyasr_file_push', 'tinyasr_file_finish',
     'tinyasr_file_next', 'tinyasr_file_free', 'tinyasr_session_new', 'tinyasr_session_set_context',
     'tinyasr_session_push', 'tinyasr_session_free', 'tinylid_detect', 'tinylid_free',

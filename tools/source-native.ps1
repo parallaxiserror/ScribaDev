@@ -23,7 +23,7 @@ foreach($path in @(
     'installer/windows/build-native.ps1','installer/windows/scribadev-native.iss','installer/macos/build-native.sh',
     'docs/desktop-nativo.md',
     'docs/resultado-cpp9.md','docs/medidas-cpp9.csv','docs/codecs-cpp9.csv','docs/comparacao-visual-cpp9.csv',
-    '.github/workflows/native.yml','.github/workflows/tinyasr.yml','tools/build-tinyasr.ps1','tools/tinyasr-flow.cmake'
+    '.github/workflows/native.yml','.github/workflows/tinyasr.yml','tools/build-tinyasr.ps1','tools/tinyasr-flow.cmake','tools/tiny_session_check.cpp','tools/bench-tinyasr.ps1'
 )){ Copy-ScribaInput $path }
 Copy-ScribaInput 'README.md'
 Copy-ScribaInput 'README.en.md'

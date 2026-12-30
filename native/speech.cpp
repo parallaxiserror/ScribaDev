@@ -52,6 +52,41 @@
 #include <thread>
 
 namespace scriba::pure {
+// A desktop session owns at most one idle model. Never share a mutable
+// configuration or a decoder with another recording or concurrent preview.
+class SpeechCache {
+    std::mutex mutex;
+    QString path;
+    std::shared_ptr<tiny::Model> resident;
+public:
+    std::shared_ptr<tiny::Model> acquire(const QString& file,const QByteArray& lang,int threads) {
+        std::lock_guard lock(mutex);
+        const auto dir=QFileInfo(file).absolutePath();
+        tiny::Snapshot ids;
+        if (resident && (path!=file || !tiny::snapshot(dir,ids) || ids!=resident->ids ||
+                         resident->automatic()!=lang.isEmpty()))
+            resident.reset();
+        if (resident && resident.use_count()==1) {
+            resident->configure(lang,threads);
+            return resident;
+        }
+        auto fresh=std::make_shared<tiny::Model>(tiny::verifyPackage(file,lang.isEmpty()),lang,threads);
+        if (!resident) {
+            path=file;
+            resident=fresh;
+        }
+        return fresh;
+    }
+};
+std::shared_ptr<SpeechCache> createSpeechCache() {return std::make_shared<SpeechCache>();}
+
+static std::shared_ptr<tiny::Model> acquireTiny(const std::shared_ptr<SpeechCache>& cache,
+        const QString& path,const QString& code,int threads) {
+    const auto lang=tiny::Model::normalize(code);
+    if (cache) return cache->acquire(path,lang,threads);
+    return std::make_shared<tiny::Model>(tiny::verifyPackage(path,lang.isEmpty()),lang,threads);
+}
+
 namespace {
 int availableCpuThreads() {
     int count = std::max(1, QThread::idealThreadCount());
@@ -310,6 +345,7 @@ struct Preview {
     QList<LiveLine> lines;
     QString error;
     QByteArray language, prompt;
+    std::shared_ptr<SpeechCache> cache;
     bool vocabFix = true;
     int threads = 0;
     std::thread worker;
@@ -409,6 +445,7 @@ void Recorder::startLive(const QString& model, const SpeechOptions& opts) {
     preview->language = opts.language.trimmed().toLower().toUtf8();
     preview->prompt = opts.hotwords.trimmed().toUtf8();
     preview->threads = opts.cpuThreads;
+    preview->cache = opts.cache;
     preview->vocabFix = opts.vocabFix;
     try {
         preview->worker = std::thread([state = session.get(), model, instance = preview.get()] {
@@ -780,8 +817,8 @@ void Preview::run(const QDir& folder, const QString& model, const Track& mic, co
     const Vocabulary vocab(vocabFix ? QString::fromUtf8(prompt) : QString{});
     if (tiny::isModel(path)) {
         const auto limit=std::min(availableCpuThreads(),3);
-        tiny::Model asr(path,QString::fromUtf8(language),std::min(threads>0?threads:2,limit));
-        tiny::Stream channels[]={tiny::Stream(asr),tiny::Stream(asr)};
+        auto asr=acquireTiny(cache,path,QString::fromUtf8(language),std::min(threads>0?threads:2,limit));
+        tiny::Stream channels[]={tiny::Stream(*asr),tiny::Stream(*asr)};
         QList<LiveLine> committed;
         while (!cancelled.load()) {
             auto snapshot=committed;
@@ -1091,6 +1128,16 @@ QStringList speechBackends() {
     return result << "cpu";
 }
 
+static int tinyThreads(const SpeechOptions& opts) {
+    const auto limit=availableCpuThreads();
+    return opts.cpuThreads>0 ? std::min(opts.cpuThreads,limit) : std::clamp(limit/3,1,4);
+}
+
+void prepareTinySpeech(const QString& path,const SpeechOptions& opts) {
+    if (opts.cache && opts.engine!="cloud" && tiny::isModel(path))
+        acquireTiny(opts.cache,path,opts.language,tinyThreads(opts));
+}
+
 QString transcribe(const QString& folder, const QString& model, const SpeechOptions& opts) {
     const QDir dir(folder);
     if (folder.isEmpty() || !dir.exists()) fail("Pasta de gravação inválida: " + folder);
@@ -1156,11 +1203,9 @@ QString transcribe(const QString& folder, const QString& model, const SpeechOpti
         // Keep all partial results local to one attempt. A CPU retry
         // replays both tracks from zero with a newly loaded context.
         Context context(nullptr, &whisper_free);
-        std::unique_ptr<tiny::Model> compactModel;
+        std::shared_ptr<tiny::Model> compactModel;
         if (compact) {
-            const auto limit=availableCpuThreads();
-            const auto threads=opts.cpuThreads>0 ? std::min(opts.cpuThreads,limit) : std::clamp(limit/3,1,4);
-            compactModel=std::make_unique<tiny::Model>(modelPath,opts.language,threads);
+            compactModel=acquireTiny(opts.cache,modelPath,opts.language,tinyThreads(opts));
         } else if (!cloud) context = loadModel(modelPath, gpuIndex);
         Timeline timeline;
         double total = duration;
@@ -1202,7 +1247,7 @@ QString transcribe(const QString& folder, const QString& model, const SpeechOpti
         }
     }
     if (!gpu || !fallback.isEmpty()) timeline = infer(-1);
-    // The speech model has been released. Keep the mic label and apply
+    // The decoder has been released. Keep the mic label and apply
     // speaker boundaries before joining adjacent remote transcript turns.
     QJsonObject voices;
     QString voiceError;

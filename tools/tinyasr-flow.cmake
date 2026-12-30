@@ -73,6 +73,15 @@ foreach(name IN ITEMS "${library}" en-es-it-pt.tzf silero_vad.onnx tinylid.bin)
     endif()
 endforeach()
 
+if(session_test)
+    if(WIN32)
+        get_filename_component(runtime "${session_test}" DIRECTORY)
+        include("${CMAKE_CURRENT_LIST_DIR}/../native/check_qt_runtime.cmake")
+    endif()
+    execute_process(COMMAND "${session_test}" "${CMAKE_CURRENT_LIST_DIR}/../tests/fixtures/reuniao_exemplo"
+        "${plugin}" TIMEOUT 240 COMMAND_ERROR_IS_FATAL ANY)
+endif()
+
 expect_exit(0 transcribe "${folder}" --cpu)
 file(READ "${folder}/meta.json" meta)
 string(JSON engine GET "${meta}" asr_engine)

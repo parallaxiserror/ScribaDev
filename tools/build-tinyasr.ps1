@@ -102,7 +102,8 @@ if ($IsWindows) {
     $plugin = "$platform/libtinyasr.dylib"
     $slices = foreach ($target in $targets) { "$work/target/$target/release/libtinyasr.dylib" }
     lipo -create @slices -output $plugin
-    lipo -verify_arch arm64 x86_64 $plugin
+    # -verify_arch consumes all remaining arguments as architecture names.
+    lipo $plugin -verify_arch arm64 x86_64
     codesign --force --sign - $plugin
     codesign --verify --strict $plugin
 }

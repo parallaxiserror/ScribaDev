@@ -48,6 +48,12 @@ jobs:
           "$cli" components --voices
           "$cli" doctor
           cmake -Dcli="$PWD/$cli" -Ddiarization=ON -P tools/native-flow.cmake
+      - name: Testar o download e a transcrição com TinyASR e TinyLID
+        shell: pwsh
+        run: |
+          $cli = if ($IsWindows) { 'dist/cpp9/scribadev/scribadev.exe' } else { 'dist/native-macos/ScribaDev-Nativo.app/Contents/MacOS/scribadev' }
+          cmake "-Dcli=$((Resolve-Path $cli).Path)" -Ddiarization=ON -P tools/tinyasr-flow.cmake
+          if ($LASTEXITCODE) { throw 'Falha na validação do plugin opcional' }
       - uses: actions/upload-artifact@v4
         with:
           name: ScribaDev-${{ runner.os }}-${{ runner.arch }}

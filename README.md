@@ -12,6 +12,8 @@ No Windows, use o instalador ou extraia o ZIP inteiro e abra `ScribaDevApp.exe`.
 
 O assistente recomenda um modelo conforme a CPU, a memória e a GPU. Ele baixa o modelo escolhido e preserva a escolha existente. O padrão sem configuração é `large-v3-turbo`. Instale o modelo antes de usar a prévia ao vivo ou de trabalhar sem internet.
 
+A partir da versão **1.4.28-native.2**, o assistente e **Configurações → Transcrição → Comparar modelos** mostram WER e CER do FLEURS em português. O [TinyASR com TinyLID](docs/desktop-nativo.md#tinyasr-e-tinylid) é opcional. Ao selecioná-lo, o aplicativo informa o espaço necessário e pede autorização para baixar o motor e os modelos.
+
 > **Antes de testar**, use uma conta separada. O aplicativo original e o nativo compartilham configurações e gravações. Confira as [opções de retenção, arquivamento e nuvem](docs/desktop-nativo.md#uso-e-diagnóstico) antes de abrir dados reais. Grave somente com a autorização necessária.
 
 ## Código-fonte

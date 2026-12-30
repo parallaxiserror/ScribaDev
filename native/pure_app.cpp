@@ -171,7 +171,10 @@ static QString process(const Profile& p,const QString& folder,const QString& mod
         }
         auto opts=p.speech;
         if(opts.engine=="cloud")opts.cloudApiKey=unprotect(opts.cloudApiKey);
-        note=transcribe(folder,model,opts);
+        const bool tiny=opts.engine!="cloud" && model=="tinyasr";
+        const auto file=tiny ? modelPath(p.dir,model,nullptr) : model;
+        if (tiny && file.isEmpty()) throw std::runtime_error("Instale o plugin com scribadev components --model tinyasr.");
+        note=transcribe(folder,file,opts);
     }
     auto raw=read(note);
     auto original=Moments::interleave(folder,raw);
@@ -519,7 +522,7 @@ class Desktop final:public QObject {
             auto open=detail->isHidden();
             if(open)detail->setText("Microfone    "+(profile.mic.isEmpty()?QString("Padrão"):profile.mic)+
                 "\nWhisper    "+(profile.speech.engine=="cloud" ? profile.speech.cloudModel+" · Nuvem" :
-                    profile.model+" · "+preferredDevice(profile.speech.device)+(modelPath(profile.dir,profile.model,nullptr).isEmpty()?" · modelo indisponível":"")));
+                    profile.model+" · "+(profile.model=="tinyasr" ? QString("CPU") : preferredDevice(profile.speech.device))+(modelPath(profile.dir,profile.model,nullptr).isEmpty()?" · modelo indisponível":"")));
             header->setIcon(icon(open?"chevron-down":"chevron-right",c("accent_hover")));detail->setVisible(open);
         });
         h=dashboard(ptr(root),t,profile.zoom,ptr(new QLabel("v"+release)),ptr(new QLabel("Claude CLI deslogado")),ptr(services));
@@ -645,7 +648,11 @@ class Desktop final:public QObject {
             overlay.speakers=qBound(1,profile.state()["last_num_speakers"].toInt(1),999);overlay.committed=false;
             clock.restart();autoSession=automatic;
             moments.start(profile.dir,current);
-            if(profile.live)recorder.startLive(profile.model,profile.speech);
+            if(profile.live) {
+                const auto model=profile.model=="tinyasr" ? modelPath(profile.dir,profile.model,nullptr) : profile.model;
+                if(!model.isEmpty()) recorder.startLive(model,profile.speech);
+                else log("Prévia indisponível. Instale o plugin TinyASR para usar este modelo.");
+            }
             log("Gravação iniciada");sync();
         });
     }
@@ -882,7 +889,7 @@ public:
         ])").array();
         if (nativeVersion(release).isNull() || latestNativeRelease(feed)!="1.4.28-native.10")
             throw std::runtime_error("Canal de atualizações nativas inválido");
-        verifyPreferences(profile.dir,t);Moments::verify(profile.dir);
+        verifyPreferences(profile.dir,t,output);Moments::verify(profile.dir);
         call="Teams";sync(true);grab(&window,"recording");call.clear();sync();
         overlay.preview=true;overlay.camera=true;overlay.time="01:15";
         grab(&overlay,"pill-idle");overlay.mode="recording";grab(&overlay,"pill-recording");
@@ -992,16 +999,17 @@ static int dispatch(QStringList args) {
         }
         return out("ScribaDev v"+release+" · C++20 · Qt "+qVersion()+" · UI OK");
     }
-    if(cmd=="--help"||cmd=="-h")return out("scribadev [run | setup | wizard | split PASTA TEMPO | purge [--dry-run] | settings | notes | timesheet | devices | detect | doctor [--ui] | record SEGUNDOS | transcribe PASTA | summarize PASTA | process PASTA | search | show PASTA | reindex | autostart | shortcut | components | --version]");
+    if(cmd=="--help"||cmd=="-h")return out("scribadev [run | setup | wizard | split PASTA TEMPO | purge [--dry-run] | settings | notes | timesheet | devices | detect | doctor [--ui] | record SEGUNDOS | transcribe PASTA | summarize PASTA | process PASTA | search | show PASTA | reindex | autostart | shortcut | components [--model tinyasr [--check | --from PASTA]] | --version]");
     if(cmd=="doctor"){
         if(args.contains("--export"))return out(exportDiagnosticZip(p.dir,p.recordings,args.value(args.indexOf("--export")+1)));
         const bool cloud=p.speech.engine=="cloud";
+        const bool tiny=!cloud && p.model=="tinyasr";
         auto path=cloud?QString{}:modelPath(p.dir,p.model,nullptr);
         return out(QString("ScribaDev v%1 · Qt %2 · %3\nPerfil: %4\nModelo: %5\nArquivo: %6\nDispositivo: %7\nDisponíveis: %8")
             .arg(release,qVersion(),QSysInfo::prettyProductName(),p.dir,cloud?p.speech.cloudModel:p.model,
                  cloud?"nuvem":(path.isEmpty()?"indisponível":path),
-                 cloud?"nuvem":preferredDevice(p.speech.device),
-                 speechBackends().join(", ")));
+                 cloud?"nuvem":tiny?"CPU":preferredDevice(p.speech.device),
+                 tiny?QString("cpu"):speechBackends().join(", ")));
     }
     if(cmd=="detect"){
         Detector detector;

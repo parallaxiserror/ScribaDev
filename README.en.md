@@ -12,6 +12,8 @@ On Windows, run the installer or extract the full ZIP and launch `ScribaDevApp.e
 
 The setup wizard recommends a model based on CPU, memory and GPU. It downloads the selected model and preserves existing preferences. The default for an unconfigured profile is `large-v3-turbo`. Install the model before starting live transcription or working offline.
 
+Starting with **1.4.28-native.2**, the setup wizard and transcription settings show Portuguese FLEURS word and character error rates. [TinyASR with TinyLID](docs/desktop-nativo.md#tinyasr-e-tinylid) is optional. Selecting it opens a confirmation dialog with download and storage sizes.
+
 > **Use a separate test account.** The original and native apps share settings and recordings. Review retention, audio archiving and cloud settings before opening real recordings. Obtain the required consent before recording.
 
 ## Source code

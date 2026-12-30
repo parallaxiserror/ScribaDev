@@ -11,6 +11,26 @@
 
 A pré-release é experimental. O instalador Windows não tem assinatura digital. Antes de executar um arquivo baixado, compare seu hash com o valor correspondente em `SHA256SUMS.txt` da release usando `Get-FileHash -Algorithm SHA256 .\NOME_DO_ARQUIVO` no PowerShell ou `shasum -a 256 NOME_DO_ARQUIVO` no macOS.
 
+## TinyASR e TinyLID
+
+A partir de `1.4.28-native.2`, abra **Configurações → Transcrição → Comparar modelos** ou escolha **TinyASR** no assistente. A janela de confirmação informa o tamanho de cada item e o espaço em disco. É possível pausar, retomar ou cancelar. A seleção anterior continua válida se o download não terminar. O pacote inicial não inclui o plugin nem os pesos de transcrição.
+
+O TinyASR usa a CPU. A opção automática usa o TinyLID para identificar português, espanhol, italiano ou inglês por canal. É possível escolher o idioma manualmente. A separação dos participantes continua a cargo do módulo de diarização do ScribaDev.
+
+A comparação usa [FLEURS em português do projeto TinyASR](https://dkaraush.github.io/tinyasr/benchmark.html). WER mede erros por palavra e CER por caractere. Taxas menores indicam menos erros nesse conjunto de 399 a 400 áudios por modelo. O Whisper Medium fica sem pontuação porque ele não participou da mesma avaliação. Os números são referências publicadas e podem variar em reuniões reais.
+
+Para instalar, verificar ou importar os arquivos de um computador conectado, use a CLI.
+
+```sh
+scribadev components --model tinyasr
+scribadev components --model tinyasr --check
+scribadev components --model tinyasr --from "pasta-do-plugin"
+```
+
+A importação offline precisa da biblioteca do sistema (`tinyasr.dll` ou `libtinyasr.dylib`), dos três arquivos `.qz`, de `LICENSE` e de `silero.LICENSE` da [mesma revisão](https://github.com/parallaxiserror/ScribaDev/releases/tag/tinyasr-api10-r1). A instalação fica em `plugins/tinyasr/api10-r1` no perfil. O aplicativo verifica o SHA-256 dos arquivos baixados e descompactados antes de ativar a pasta. A CLI instala os arquivos sem alterar a escolha salva do modelo.
+
+O [workflow do plugin](../.github/workflows/tinyasr.yml) compila o código Rust da revisão fixada de TinyASR para Windows x64 e macOS universal e verifica os símbolos da API 10. O desktop C++ não precisa do compilador Rust. Para publicar uma nova compilação, use outra revisão e outra tag e atualize os tamanhos e hashes em [tiny_plugin.hpp](../native/tiny_plugin.hpp). Os binários de uma revisão publicada precisam permanecer intactos.
+
 ## Compilação
 
 O aplicativo usa C++20, Qt 6 e whisper.cpp. O projeto CMake começa em `native/CMakeLists.txt`. Os scripts de compilação baixam os componentes ausentes e conferem os hashes dos modelos.
@@ -81,6 +101,8 @@ O desktop verifica as versões `vX.Y.Z-native.N` no [fork](https://github.com/pa
 Para manter o processamento local, use `whisper.engine = "local"` e desative o resumo externo ou configure o Ollama local. A modalidade `cloud` transmite áudio e vocabulário ao provedor configurado. Os recursos de resumo e chat podem transmitir texto ao provedor selecionado. Verifique essas opções em perfis migrados antes de usar gravações reais.
 
 ## Testes reproduzíveis
+
+No Windows, compile os testes pelo CMake. Para conferir a interface, execute `ctest --test-dir build/release9 -C Release -R desktop-visual --output-on-failure`. O CTest verifica as bibliotecas Qt e os plugins com `qt-runtime` antes de iniciar os processos que dependem deles. Se algum arquivo estiver ausente, recompile com `cmake --build build/release9 --config Release`. Para conferir um pacote avulso sem iniciar a interface, execute `cmake -Druntime=dist/cpp9/scribadev -P native/check_qt_runtime.cmake`.
 
 O CTest executa os testes de inferência um de cada vez para evitar disputa pela CPU. Outros testes continuam em paralelo. O arquivo `native/whisper_vad.cmake` ajusta apenas a cópia de compilação de whisper.cpp 1.8.2. O detector de fala Silero usa uma thread. O decodificador continua configurável e, no modo automático do Windows, respeita a afinidade do processo.
 

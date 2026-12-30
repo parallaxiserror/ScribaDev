@@ -112,6 +112,8 @@ $crt=Get-ChildItem "$vs/VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT" -Directory | Sor
 if(!$crt){throw 'Bibliotecas redistribuíveis do MSVC ausentes.'}
 Copy-Item "$($crt.FullName)/msvcp*.dll","$($crt.FullName)/vcruntime*.dll","$($crt.FullName)/concrt*.dll" -Destination $stagePath
 if (Get-ChildItem -LiteralPath $stagePath -Recurse -File | Where-Object { $_.Name -match '(?i)python|pyside|shiboken|cython|pyinstaller|\.py[cdx]?$' }) { throw 'Dependência indevida no pacote' }
+cmake "-Druntime=$stagePath" -P native/check_qt_runtime.cmake
+Test-ScribaExit 'Dependências Qt do pacote'
 $oldPath=$env:PATH
 $oldLocal=$env:LOCALAPPDATA
 $oldPlugins=$env:QT_PLUGIN_PATH

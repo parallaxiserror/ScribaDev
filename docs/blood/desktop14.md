@@ -63,6 +63,8 @@ O [fluxo do desktop](https://github.com/parallaxiserror/ScribaDev/actions/runs/5
 
 Na [execução ARM64 anterior à tela de cadastro](https://github.com/parallaxiserror/ScribaDev/actions/runs/52966178590/job/163990707043), a compilação nativa e os cinco grupos do CTest passaram em macOS. O CTest levou 26,30 s. O teste separado do menu AppKit excedeu dois minutos. Na revisão seguinte o fluxo registra uma amostra da pilha se houver nova espera e separa esse teste da coleta dos benchmarks.
 
+Na r6, o GitHub cancelou a [primeira tentativa](https://github.com/parallaxiserror/ScribaDev/actions/runs/52966880756/job/163993052189) e a [reexecução do job ARM64](https://github.com/parallaxiserror/ScribaDev/actions/runs/52966880756/job/164000071146) antes de atribuir um runner. As duas anotações indicaram restrições de capacidade. **O ZIP de verificação cruzada da r6 não foi executado em Apple Silicon.** A causa do timeout do menu permanece sem diagnóstico. Faltam os testes nativos da r6, a validação de captura, Chaves, permissões e aceleração Metal em uso, além das medições do [coletor para Mac](../../tools/bench-blood-macos.sh).
+
 ## Comparação visual no Windows
 
 O renderizador fora da tela percorreu 47 estados, quatro temas e duas escalas. Há [188 pares a 100%](visual14-100.csv) e [188 pares a 150%](visual14-150.csv), todos com dimensões iguais às referências. Os 376 pares têm pelo menos uma diferença RGB. A métrica é a soma dos pixels diferentes dividida pelo total de pixels do grupo. Mudanças de fonte, ícones, texto, antialiasing e disposição dos controles alteram o resultado.

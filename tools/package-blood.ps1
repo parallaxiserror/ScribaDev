@@ -1,6 +1,6 @@
 #requires -Version 7
 [CmdletBinding()]
-param([string]$Build="build/desk",[string]$Output)
+param([string]$Build="build/desk",[string]$Output,[string]$CudaToolkit="$PSScriptRoot/../build/cuda135")
 $ErrorActionPreference='Stop'
 if(!$IsWindows){throw 'Use um host Windows x64.'}
 $base=(Resolve-Path $Build).Path
@@ -12,6 +12,10 @@ $dir=New-Item -Type Directory -Path "$base/stage-$([guid]::NewGuid())"
 cmake --install $base --config Release --component desktop --prefix $dir.FullName
 if($LASTEXITCODE){throw "Falha ao instalar em $dir"}
 if($cuda){
+    # Keep notices out of the directory restricted to the four CUDA DLLs.
+    $terms=Get-Item -LiteralPath "$CudaToolkit/LICENSE","$CudaToolkit/EULA.txt" -ErrorAction SilentlyContinue | Select-Object -First 1
+    if(!$terms -or !$terms.Length){throw 'Informe -CudaToolkit com o diretório que contém LICENSE ou EULA.txt.'}
+    Copy-Item -LiteralPath $terms.FullName -Destination "$dir/licenses/NVIDIA-LICENSE.txt"
     foreach($name in $expected){if(!(Test-Path -LiteralPath "$dir/cuda/$name" -PathType Leaf)){throw "Ausente $name"}}
 } elseif(Test-Path -LiteralPath "$dir/cuda"){throw 'A edição CPU contém um diretório CUDA'}
 foreach($file in Get-ChildItem $dir -Recurse -File){

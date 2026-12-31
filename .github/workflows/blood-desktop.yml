@@ -35,7 +35,9 @@ jobs:
         uses: actions/cache@v4
         id: cuda
         with:
-          path: build/accelerator/cuda/*.dll
+          path: |
+            build/accelerator/cuda/*.dll
+            build/cuda135/LICENSE
           key: windows-ggml-embedded-${{ hashFiles('tools/cuda-sdk.ps1', 'blood-desktop/cuda/CMakeLists.txt', 'native/whisper_engine.cmake', 'native/whisper_vad.cmake') }}
       - if: matrix.edition == 'CUDA' && steps.cuda.outputs.cache-hit != 'true'
         name: Build embedded Windows CUDA libraries

@@ -91,6 +91,86 @@ try{
             $p.Dispose()
         }
     }
+    # Exercise the resident child and its private stdin protocol without a microphone.
+    # Each "prepare" must authenticate all six files again, including on a cache hit.
+    $info=[Diagnostics.ProcessStartInfo]::new($cli)
+    $info.WorkingDirectory=Split-Path -Parent $cli
+    $info.UseShellExecute=$false
+    $info.CreateNoWindow=$true
+    $info.RedirectStandardInput=$info.RedirectStandardOutput=$true
+    $info.StandardInputEncoding=[Text.UTF8Encoding]::new($false)
+    $info.ArgumentList.Add('--live-host')
+    $p=[Diagnostics.Process]::Start($info)
+    try{
+        $revision=if($IsMacOS){'api10-r1-arm64'}else{'api10-r1'}
+        $model="$profileDir/plugins/tinyasr/$revision/en-es-it-pt.tzf"
+        $original=[IO.File]::ReadAllBytes($model)
+        $mtime=[IO.File]::GetLastWriteTimeUtc($model)
+        $pt=$cfg.Replace("language='auto'","language='pt'")
+        foreach($trial in 'cold','warm','bad','restored','auto','threads'){
+            $job=New-Item -Type Directory -Path "$lab/sessão $trial"
+            $config=switch($trial){
+                'auto' { $cfg }
+                'threads' { $cfg.Replace('cpu_threads=2','cpu_threads=1') }
+                default { $pt }
+            }
+            $config|Set-Content -LiteralPath "$profileDir/config.toml"
+            $meta.Replace('recording','recorded')|Set-Content -LiteralPath "$job/meta.json"
+            # A complete two-second utterance and one incomplete PCM frame.
+            $stream=[IO.File]::Create("$job/mic.wav")
+            try{$stream.Write($wave,0,64045)}finally{$stream.Dispose()}
+            if($trial -eq 'bad'){
+                $file=[IO.File]::OpenWrite($model)
+                try{$file.WriteByte($original[0] -bxor 1)}finally{$file.Dispose()}
+                [IO.File]::SetLastWriteTimeUtc($model,$mtime)
+            }
+            if($trial -eq 'restored'){[IO.File]::WriteAllBytes($model,$original)}
+            $timer=[Diagnostics.Stopwatch]::StartNew()
+            $p.StandardInput.WriteLine("prepare")
+            $p.StandardInput.WriteLine(($job.FullName|ConvertTo-Json -Compress))
+            $p.StandardInput.Flush()
+            $buf=[char[]]::new(1)
+            $ack=$p.StandardOutput.ReadAsync($buf,0,1)
+            if(!$ack.Wait(30000) -or $ack.Result -ne 1){throw "No reply for $trial"}
+            $expected=switch($trial){'bad' {'0'} 'warm' {'2'} default {'1'}}
+            if($buf[0] -ne $expected){throw "Unexpected reuse status for $trial ($($buf[0]))"}
+            if($trial -eq 'bad'){
+                if(Test-Path -LiteralPath "$job/mic.live.jsonl"){throw 'Tampered plugin started a session'}
+            }else{
+                $text=Get-Content -LiteralPath "$job/mic.live.jsonl" -Raw
+                if($text -notmatch 'Bom'){throw "Missing text for $trial ($text)"}
+                if((Get-Item -LiteralPath "$job/loopback.live.jsonl").Length){throw "Ghost track for $trial"}
+            }
+            Write-Host "Live $trial $($timer.ElapsedMilliseconds) ms"
+        }
+        $p.StandardInput.Close()
+        if(!$p.WaitForExit(10000) -or $p.ExitCode){throw 'Resident worker did not close cleanly'}
+    }finally{
+        if(!$p.HasExited){$p.Kill($true);$p.WaitForExit()}
+        $p.Dispose()
+    }
+    # Queue a second meeting before the first one finishes. No microphone
+    # or window is needed to exercise the desktop's channel and child process.
+    $pt|Set-Content -LiteralPath "$profileDir/config.toml"
+    $cliInfo=[Diagnostics.ProcessStartInfo]::new($cli)
+    $cliInfo.WorkingDirectory=Split-Path -Parent $cli
+    $cliInfo.UseShellExecute=$false
+    $cliInfo.CreateNoWindow=$true
+    $cliInfo.ArgumentList.Add('--check-live-worker')
+    foreach($item in 'primeira','próxima'){
+        $job=New-Item -Type Directory -Path "$lab/$item"
+        $meta.Replace('recording','recorded')|Set-Content -LiteralPath "$job/meta.json"
+        Copy-Item -LiteralPath "$lab/sessão cold/mic.wav" -Destination "$job/mic.wav"
+        $cliInfo.ArgumentList.Add($job.FullName)
+    }
+    $q=[Diagnostics.Process]::Start($cliInfo)
+    try {
+        if(!$q.WaitForExit(30000) -or $q.ExitCode){throw "Desktop Live queue failed"}
+        Write-Host 'Live queue OK'
+    }finally{
+        if(!$q.HasExited){$q.Kill($true);$q.WaitForExit()}
+        $q.Dispose()
+    }
 }finally{
     $env:HOME=$origHome
     $env:LOCALAPPDATA=$origLocal

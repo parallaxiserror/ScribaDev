@@ -39,7 +39,7 @@ struct StreamInfo {
 }
 
 struct Input { handle: u64, info: StreamInfo }
-struct Session { driver: Driver, folder: str, start: u64, stamp: str, mic: Input, loopback: Input }
+struct Session { preview: bool = false, preview_busy: bool = false, driver: Driver, folder: str, start: u64, stamp: str, mic: Input, loopback: Input }
 struct Endpoint { name: str, id: str, preferred: bool }
 
 fn endpoints(a: Driver, list: u64) -> Vec<Endpoint> needs { Audio } fails { DbError } {
@@ -124,7 +124,7 @@ fn publish_session(s: Session, end: str, duration: f64, interrupted: bool) needs
     store_text(path,change_json(meta,props)?)?
 }
 
-fn start_session() -> Session needs { Platform, Audio, Library, std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Clock } fails { DbError } {
+fn start_session(queue: std.sync.Channel<LiveJob>) -> Session needs { Platform, Audio, Library, std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Clock } fails { DbError } {
     let a = driver()?
     errdefer { let _ = Library.unload(a.lib) }
     let cfg = config(profile())?
@@ -146,6 +146,17 @@ fn start_session() -> Session needs { Platform, Audio, Library, std.sys.Env, std
         k += 1
     }
     std.sys.Fs.create_dir(folder) catch { _ => fail .Query }
+    // Overlap verification and model loading with opening the two devices.
+    // Do not start reading until both offsets and meta.json are published.
+    let enabled = live_enabled(cfg)
+    let preview = enabled
+    let tiny = false
+    if preview && cfg.get_table("whisper") is .Some(w) {
+        let model = w.get_str("model") ?? ""
+        tiny = model == "tinyasr" || model == std.path.join(tiny_folder(),"en-es-it-pt.tzf")
+        if tiny { preview = queue.try_send(.Prepare) is .Ok(_) }
+    } else { let _ = queue.try_send(.Reset) }
+    errdefer { if preview { let _ = queue.try_send(.Reset) } }
     let start = std.sys.Clock.now()
     let mic = begin_input(a,folder,mic_name,0,start)?
     let loopback = begin_input(a,folder,loop_name,1,start) catch { _ => {
@@ -158,6 +169,11 @@ fn start_session() -> Session needs { Platform, Audio, Library, std.sys.Env, std
         let _ = Audio.stop(a.stop,session.loopback.handle)
         fail .Query
     } }
+    if preview {
+        session.preview = if tiny { queue.try_send(.Start(session.folder.clone())) is .Ok(_) }
+            else { queue.try_send(.Whisper(session.folder.clone())) is .Ok(_) }
+    }
+    session.preview_busy = enabled && !session.preview
     session
 }
 

@@ -115,7 +115,7 @@ struct Desk {
     reopen: bool = false
     speakers: i32 = 0
     last_shot: i64 = -10
-    preview_bytes: u64 = 0
+    preview_files: Vec<Option<std.sys.Stat>> = []
     preview_on: bool = false
     live_folder: str = ""
     live_text: Vec<str> = []
@@ -250,7 +250,7 @@ fn save_settings(d: Desk) needs { std.sys.Env, std.sys.Fs } fails { DbError } {
     save_state(props)?
 }
 
-fn handle(mut d: Desk, move e: Event) needs { Screen, Voices, Power, Tiny, Library, std.sys.Process, Audio, Decoder, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Clock, std.Unsafe, Sql, Platform } fails { DbError } {
+fn handle(mut d: Desk, queue: std.sync.Channel<LiveJob>, move e: Event) needs { Screen, Voices, Power, Tiny, Library, std.sys.Process, Audio, Decoder, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Clock, std.Unsafe, Sql, Platform } fails { DbError } {
     d.message = ""
     match move e {
         .SearchNotes(n) => { if n != d.generation || d.panel != .Notes { return } }
@@ -827,7 +827,7 @@ fn handle(mut d: Desk, move e: Event) needs { Screen, Voices, Power, Tiny, Libra
             let folder = finish_session(move active)?
             d.inputs[14] = folder
             d.timer = 0
-            let next = start_session()?
+            let next = start_session(queue)?
             d.last_shot = -10
             d.speakers = 0
             d.session = .Some(move next)
@@ -848,7 +848,7 @@ fn handle(mut d: Desk, move e: Event) needs { Screen, Voices, Power, Tiny, Libra
                 d.message = "Gravação salva."
                 ask_count(mut d)
             } else {
-                let session = start_session() catch { _ => {
+                let session = start_session(queue) catch { _ => {
                     d.message = "Não foi possível iniciar a gravação. Verifique as permissões de áudio e os dispositivos."
                     return
                 } }

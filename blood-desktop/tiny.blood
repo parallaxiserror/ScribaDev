@@ -17,6 +17,7 @@ extern service Tiny {
 }
 
 struct Compact {
+    stamps: Vec<std.sys.Stat> = []
     lib: u64 = 0
     model: u64 = 0
     lid: u64 = 0
@@ -43,7 +44,7 @@ fn load_tiny(opt: Speech, cores: i32) -> Compact needs { Tiny, Library, Platform
     if lang == "auto" { lang = "" }
     if !lang.is_empty() && lang != "pt" && lang != "es" && lang != "it" && lang != "en" { fail .Config }
     let (lib,package) = open_verified(tiny_folder())?
-    let m = Compact { lib, lang }
+    let m = Compact { lib, lang, stamps: package.stamps.clone() }
     let ready = false
     defer { if !ready { close_tiny(m) } }
     let version = Platform.symbol(lib,c"tinyasr_version")

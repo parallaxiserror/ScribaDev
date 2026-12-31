@@ -13,44 +13,48 @@ pub fn main() -> u8 {
             return 0
         }
         if cmd == "--check-navigation" {
+            let queue = std.sync.Channel.new<LiveJob>(2)
+            defer { queue.close()
+                queue.release()
+            }
             let d = initial(.Home) catch { _ => return 10 }
             if d.board.total != 2 || d.board.tasks.len() != 1 || !d.board.tasks[0].detail.contains("retorno") { return 11 }
-            handle(mut d,.Dialog("pending")) catch { _ => return 12 }
+            handle(mut d,queue,.Dialog("pending")) catch { _ => return 12 }
             if d.dialog != "pending" || !d.board.rows.is_empty() { return 13 }
-            handle(mut d,.FilterTasks(1)) catch { _ => return 14 }
+            handle(mut d,queue,.FilterTasks(1)) catch { _ => return 14 }
             if d.board.tasks.len() != 1 || !d.board.tasks[0].detail.contains("boleto") { return 15 }
-            handle(mut d,.TaskSort) catch { _ => return 16 }
+            handle(mut d,queue,.TaskSort) catch { _ => return 16 }
             if !d.task_sort || d.board.tasks.len() != 1 { return 17 }
-            handle(mut d,.ArchiveTasks(false)) catch { _ => return 18 }
+            handle(mut d,queue,.ArchiveTasks(false)) catch { _ => return 18 }
             if d.archive_preview.len() != 1 {
                 std.os.write_stderr("Archive preview: ${d.task_days} days, ${d.archive_preview.len()} items. ${d.task_feedback}\n")
                 return 19
             }
-            handle(mut d,.ArchiveTasks(false)) catch { _ => return 20 }
+            handle(mut d,queue,.ArchiveTasks(false)) catch { _ => return 20 }
             if !d.archive_preview.is_empty() || d.board.tasks.len() != 1 { return 21 }
-            handle(mut d,.Dialog("")) catch { _ => return 22 }
+            handle(mut d,queue,.Dialog("")) catch { _ => return 22 }
             if d.board.rows.len() != 2 { return 23 }
-            handle(mut d,.Go(.Notes)) catch { _ => return 24 }
-            handle(mut d,.Edit(0,"Aju")) catch { _ => return 25 }
-            handle(mut d,.Edit(0,"Ajustado")) catch { _ => return 26 }
-            handle(mut d,.SearchNotes(1)) catch { _ => return 27 }
+            handle(mut d,queue,.Go(.Notes)) catch { _ => return 24 }
+            handle(mut d,queue,.Edit(0,"Aju")) catch { _ => return 25 }
+            handle(mut d,queue,.Edit(0,"Ajustado")) catch { _ => return 26 }
+            handle(mut d,queue,.SearchNotes(1)) catch { _ => return 27 }
             if d.board.rows.len() != 2 { return 28 }
-            handle(mut d,.SearchNotes(2)) catch { _ => return 29 }
+            handle(mut d,queue,.SearchNotes(2)) catch { _ => return 29 }
             if d.board.rows.len() != 1 || d.preview.title != "Original" { return 30 }
-            handle(mut d,.Edit(0,"")) catch { _ => return 31 }
-            handle(mut d,.NoteFilter(1,"Ana")) catch { _ => return 32 }
-            handle(mut d,.SearchNotes(4)) catch { _ => return 33 }
+            handle(mut d,queue,.Edit(0,"")) catch { _ => return 31 }
+            handle(mut d,queue,.NoteFilter(1,"Ana")) catch { _ => return 32 }
+            handle(mut d,queue,.SearchNotes(4)) catch { _ => return 33 }
             if d.board.rows.len() != 1 { return 34 }
-            handle(mut d,.NoteFilter(2,"2026-01-01")) catch { _ => return 35 }
-            handle(mut d,.SearchNotes(5)) catch { _ => return 36 }
+            handle(mut d,queue,.NoteFilter(2,"2026-01-01")) catch { _ => return 35 }
+            handle(mut d,queue,.SearchNotes(5)) catch { _ => return 36 }
             if !d.board.rows.is_empty() { return 37 }
-            handle(mut d,.NoteFilter(5,"")) catch { _ => return 38 }
-            handle(mut d,.SearchNotes(6)) catch { _ => return 39 }
+            handle(mut d,queue,.NoteFilter(5,"")) catch { _ => return 38 }
+            handle(mut d,queue,.SearchNotes(6)) catch { _ => return 39 }
             if d.board.rows.len() != 2 { return 40 }
-            handle(mut d,.Ask(0)) catch { _ => return 41 }
+            handle(mut d,queue,.Ask(0)) catch { _ => return 41 }
             if !d.has_transcript || d.full_chat { return 42 }
-            handle(mut d,.ChatMode) catch { _ => return 43 }
-            handle(mut d,.Ask(1)) catch { _ => return 44 }
+            handle(mut d,queue,.ChatMode) catch { _ => return 43 }
+            handle(mut d,queue,.Ask(1)) catch { _ => return 44 }
             if d.full_chat { return 45 }
             return 0
         }
@@ -193,6 +197,27 @@ pub fn main() -> u8 {
             std.os.print("$list\n") catch { _ => return 1 }
             return 0
         }
+        if cmd == "--check-live-worker" && args.len() == 3 {
+            // Replay two folders through the desktop's actual queue and pipe.
+            if !valid_dir(args[1]) || !valid_dir(args[2]) { return 2 }
+            let queue = std.sync.Channel.new<LiveJob>(4)
+            let messages = std.sync.Channel.new<Vec<str>>(4)
+            scope {
+                let preview = fork { live_worker(queue,messages) }
+                for i in 1..3u64 {
+                    let _ = queue.try_send(.Prepare)
+                    let _ = queue.try_send(.Start(args[i].clone()))
+                }
+                queue.close()
+                let _ = preview.join_ok()
+            }
+            let ok = messages.len() == 0
+            messages.close()
+            queue.release()
+            messages.release()
+            return if ok && !preview_tail(args[1]).is_empty() && !preview_tail(args[2]).is_empty() { 0 } else { 1 }
+        }
+        if cmd == "--live-host" && args.len() == 1 { return live_host() }
         if cmd == "--stream-preview" && args.len() == 2 {
             if !valid_dir(args[1]) { return 2 }
             return if (try stream_preview(args[1],"")).is_ok() { 0 } else { 1 }
@@ -206,21 +231,18 @@ pub fn main() -> u8 {
             if sec < 1 || sec > 86400 { std.os.write_stderr("Informe a duração em segundos.\n")
                 return 2
             }
-            let s = start_session() catch { _ => {
-                std.os.write_stderr("Falha ao abrir os dispositivos de gravação.\n")
-                return 1
-            } }
-            let queue = std.sync.Channel.new<str>(1)
+            let queue = std.sync.Channel.new<LiveJob>(4)
             let messages = std.sync.Channel.new<Vec<str>>(16)
             let folder = ""
             scope {
                 let preview = fork { live_worker(queue,messages) }
-                if preview_enabled() { let _ = queue.try_send(s.folder.clone()) }
-                for _ in 0..sec {
-                    if !active_session(s) { break }
-                    std.sys.Clock.sleep(std.time.millis(1000))
-                }
-                folder = finish_session(move s) catch { _ => "" }
+                if (try start_session(queue)) is .Ok(s) {
+                    for _ in 0..sec {
+                        if !active_session(s) { break }
+                        std.sys.Clock.sleep(std.time.millis(1000))
+                    }
+                    folder = finish_session(move s) catch { _ => "" }
+                } else { std.os.write_stderr("Falha ao abrir os dispositivos de gravação.\n") }
                 queue.close()
                 let _ = preview.join_ok()
             }
@@ -390,7 +412,7 @@ pub fn main() -> u8 {
         d.hidden = (args.contains("--tray") || args.contains("--minimized")) && d.panel != .Setup
         let jobs = std.sync.Channel.new<Vec<str>>(1)
         let done = std.sync.Channel.new<Output>(1)
-        let queue = std.sync.Channel.new<str>(8)
+        let queue = std.sync.Channel.new<LiveJob>(16)
         let messages = std.sync.Channel.new<Vec<str>>(64)
         scope {
             let preview = fork { live_worker(queue,messages) }
@@ -433,7 +455,7 @@ pub fn main() -> u8 {
                     startup.after(std.time.millis(500),.Detect)
                     if state.dialog == "ask" && state.ask_seconds > 0 { startup.after(std.time.millis(1000),.AskTimeout) }
                     if state.busy { startup.after(std.time.millis(100),.Poll) }
-                    if state.session.is_some() { startup.after(std.time.millis(if state.preview_on { 250 } else { 1000 }),.Tick) }
+                    if state.session.is_some() { startup.after(std.time.millis(if state.preview_on { 125 } else { 1000 }),.Tick) }
                     move startup
                 }
                 let shell_id = host.host_handle()
@@ -526,10 +548,10 @@ pub fn main() -> u8 {
                         }
                         let idle = state.monitor.current.name.is_empty()
                         if was_idle && !idle && !before && state.options.auto {
-                            handle(mut state,.Record) catch { _ => () }
+                            handle(mut state,queue,.Record) catch { _ => () }
                             state.automatic = state.session.is_some()
                         } else if !was_idle && idle && before && state.automatic {
-                            handle(mut state,.Record) catch { _ => () }
+                            handle(mut state,queue,.Record) catch { _ => () }
                         }
                     }
                     else if e is .Poll {
@@ -584,12 +606,13 @@ pub fn main() -> u8 {
                         } else { cmds.after(std.time.millis(200),.Poll) }
                     }
                     else if e is .Quit { cmds.quit() }
-                    else { handle(mut state,move e) catch { _ => {
+                    else { handle(mut state,queue,move e) catch { _ => {
                         state.fault_status = ""
                         state.fault = "Falha em ${heading(state.panel)}. Verifique os arquivos e as permissões."
                         state.dialog = "crash"
                         state.compact = false
                     } } }
+                    if saved { let _ = queue.try_send(.Reset) }
                     if state.generation != previous_generation && state.panel == .Notes {
                         cmds.after(std.time.millis(170),.SearchNotes(state.generation))
                     }
@@ -604,16 +627,16 @@ pub fn main() -> u8 {
                         if state.live_folder != active.folder {
                             state.live_folder = active.folder.clone()
                             state.live_text = []
-                            state.preview_bytes = 0
-                            state.preview_on = preview_enabled()
-                            if state.preview_on && queue.try_send(active.folder.clone()) is .Err(_) { state.message = "Fila de prévia ocupada." }
+                            state.preview_files = []
+                            state.preview_on = active.preview
+                            if active.preview_busy { state.message = "Fila de prévia ocupada." }
                         }
                     }
                     if tick && state.preview_on && state.session.is_some() {
-                        let size = preview_length(state.live_folder)
-                        if size == std.u64.MAX || size != state.preview_bytes {
+                        let versions = preview_stamp(state.live_folder)
+                        if versions != state.preview_files {
                             state.live_text = preview_tail(state.live_folder)
-                            state.preview_bytes = size
+                            state.preview_files = move versions
                         }
                     }
                     loop {
@@ -623,7 +646,7 @@ pub fn main() -> u8 {
                             state.live_text.push(row[1].clone())
                         }
                     }
-                    if state.session.is_some() && (!before || tick) { cmds.after(std.time.millis(if state.preview_on { 250 } else { 1000 }),.Tick) }
+                    if state.session.is_some() && (!before || tick) { cmds.after(std.time.millis(if state.preview_on { 125 } else { 1000 }),.Tick) }
                     let recording = state.session.is_some()
                     if recording && !before && overlay_enabled(state) && state.panel == .Home { state.compact = true }
                     if before && !recording { state.compact = false

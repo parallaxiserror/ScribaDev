@@ -3,13 +3,19 @@ namespace scriba_cli
 // Every replacement is staged adjacent to the destination. Never truncate a
 // user's original to make room for a replacement or follow a profile link.
 fn store_file(path: str, data: [u8]) needs { std.sys.Fs } fails { DbError } {
+    atomic_file(path,data,true)?
+}
+
+// Only replaceable Live hypotheses may skip the durable media flush.
+// Keep the same exclusive temporary file, close and atomic rename checks.
+fn atomic_file(path: str, data: [u8], durable: bool) needs { std.sys.Fs } fails { DbError } {
     if exists(path) {
         let st = std.sys.Fs.lstat(path) catch { _ => fail .Query }
         if st.kind != .File { fail .Query }
     }
     let temp = "$path.scriba-new"
     let fd = std.sys.Fs.open(temp,.ReadWriteCreateNew) catch { _ => fail .Query }
-    let written = (try std.sys.Fs.write_all(fd,data)).is_ok() && (try std.sys.Fs.sync(fd,.Stable)).is_ok()
+    let written = (try std.sys.Fs.write_all(fd,data)).is_ok() && (!durable || (try std.sys.Fs.sync(fd,.Stable)).is_ok())
     let closed = (try std.sys.Fs.close(move fd)).is_ok()
     if !written || !closed || !(try std.sys.Fs.rename(temp,path)).is_ok() {
         std.sys.Fs.remove(temp) catch { _ => () }

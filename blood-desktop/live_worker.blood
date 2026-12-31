@@ -1,0 +1,148 @@
+namespace scriba_cli
+
+// The desktop keeps one owner on its preview task. Never share decoder
+// state, audio, prompts, or hypotheses between recordings.
+enum LiveJob { Prepare, Start(str), Whisper(str), Reset }
+
+struct LiveModel {
+    model: Compact = Compact {}
+    reused: bool = false
+    language: str = ""
+    threads: i32 = 0
+    path: str = ""
+}
+
+fn drop_live(mut cache: LiveModel) needs { Tiny, Library } {
+    close_tiny(cache.model)
+    cache = LiveModel {}
+}
+
+fn prepare_live(mut cache: LiveModel, s: Speech)
+    needs { Platform, Tiny, Library, std.sys.Env, std.sys.Fs } fails { SpeechError } {
+    if !s.compact || s.cloud { drop_live(mut cache)
+        return
+    }
+    if cache.model.model != 0 && cache.path == s.model && cache.language == s.language && cache.threads == s.threads {
+        // Re-hash every file, even on a cache hit. Metadata alone never
+        // authorizes reuse. Load the plugin again if it was replaced.
+        let verified = verify_assets(tiny_folder(),false) catch { _ => {
+            drop_live(mut cache)
+            fail .Model
+        } }
+        if verified.stamps == cache.model.stamps {
+            cache.reused = true
+            return
+        }
+    }
+    drop_live(mut cache)
+    cache.model = load_tiny(s,s.threads)?
+    cache.language = s.language.clone()
+    cache.threads = s.threads
+    cache.path = s.model.clone()
+}
+
+fn live_enabled(cfg: toml.Value) -> bool {
+    let .Some(w) = cfg.get_table("whisper") else { return false }
+    (w.get_bool("live") ?? false) && (w.get_str("engine") ?? "local") != "cloud"
+}
+
+fn limit_live_threads(mut s: Speech) {
+    s.threads = if s.threads > 0 { std.num.min(s.threads,3) } else { 2 }
+}
+
+fn warm_preview(mut cache: LiveModel) -> Speech
+    needs { Platform, Tiny, Library, std.sys.Env, std.sys.Fs } fails { SpeechError } {
+    let cfg = config(profile()) catch { _ => fail .Config }
+    if !live_enabled(cfg) { fail .Config }
+    let s = speech_from(["live",""],cfg)?
+    if !s.compact || s.cloud { fail .Config }
+    limit_live_threads(mut s)
+    prepare_live(mut cache,s)?
+    s
+}
+
+// Isolate the native decoder from the GUI. Only the parent owns the input
+// pipe. A prepare always precedes one folder, and never authorizes another.
+fn live_host() -> u8 needs { Platform, Tiny, Library, Decoder, std.Unsafe, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let cache = LiveModel {}
+    defer { drop_live(mut cache) }
+    let input = std.io.StdinLineReader.new(std.io.Options { max_line_bytes: 262144 })
+    let pending: Option<Speech> = .None
+    loop {
+        let .Some(line) = input.next_line() catch { _ => return 1 } else { return 0 }
+        if line == "prepare" {
+            pending = .None
+            if (try warm_preview(mut cache)) is .Ok(s) { pending = .Some(move s) }
+            else { drop_live(mut cache) }
+            continue
+        }
+        let folder = std.json.decode<str>(line) catch { _ => return 1 }
+        let ok = false
+        if pending.take() is .Some(s) {
+            if valid_dir(folder) {
+                ok = (try run_preview(folder,s,cache.model,false)).is_ok()
+            }
+        }
+        if !ok { drop_live(mut cache) }
+        // Single-byte reply: 0 failed, 1 freshly loaded, 2 reverified and reused.
+        std.sys.Stdio.write_out(std.bytes.of_str(if !ok { "0" } else if cache.reused { "2" } else { "1" })) catch { _ => return 1 }
+    }
+}
+
+fn spawn_preview() -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(std.sys.Process.self_path()?)
+    cmd.args = ["--live-host"]
+    let opts = std.sys.SpawnOptions.piped()
+    opts.stderr = .Null
+    std.sys.spawn_io(cmd,opts)?
+}
+
+fn preview_failed(messages: std.sync.Channel<Vec<str>>, folder: str) {
+    let _ = messages.try_send([folder.clone(),"Prévia local indisponível. Confira o modelo instalado."])
+}
+
+fn serve_live(mut child: std.sys.IoChild, queue: std.sync.Channel<LiveJob>, messages: std.sync.Channel<Vec<str>>)
+    needs { std.sys.Process } {
+    let response = std.bytes.Bytes.new()
+    if (try child.write_all(std.bytes.of_str("prepare\n"))).is_err() { return }
+    loop {
+        let .Ok(job) = queue.recv_timeout(300000000000) else { return }
+        match move job {
+            .Reset => return
+            .Prepare => {
+                if (try child.write_all(std.bytes.of_str("prepare\n"))).is_err() { return }
+            }
+            .Start(folder) => {
+                response.clear()
+                let sent = (try child.write_all(std.bytes.of_str("${std.json.encode(folder)}\n"))).is_ok()
+                if !sent || (child.read_stdout_some(mut response) catch { _ => 0 }) != 1 {
+                    preview_failed(messages,folder)
+                    return
+                }
+                if response.view_of()[0] != 49 && response.view_of()[0] != 50 { preview_failed(messages,folder) }
+            }
+            .Whisper(folder) => {
+                if background(["--stream-preview",folder.clone()]).code != 0 { preview_failed(messages,folder) }
+                return
+            }
+        }
+    }
+}
+
+fn live_worker(queue: std.sync.Channel<LiveJob>, messages: std.sync.Channel<Vec<str>>) needs { std.sys.Process } {
+    loop {
+        let job = queue.recv() catch { _ => return }
+        match move job {
+            .Reset => continue
+            .Prepare => {
+                let child = spawn_preview() catch { _ => continue }
+                serve_live(mut child,queue,messages)
+                let _ = child.close_exit() catch { _ => continue }
+            }
+            .Start(folder) => preview_failed(messages,folder)
+            .Whisper(folder) => {
+                if background(["--stream-preview",folder.clone()]).code != 0 { preview_failed(messages,folder) }
+            }
+        }
+    }
+}

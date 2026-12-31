@@ -57,6 +57,19 @@ jobs:
       - if: runner.os == 'macOS'
         run: cmake -S blood-desktop -B build/desk -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=14.2 -DSCRIBA_METAL=ON -DSCRIBA_DIARIZATION=ON -DSCRIBA_DIARIZATION_TEST=ON -DSCRIBA_WHISPER_TEST_DIR=build/speech
       - run: cmake --build build/desk --config Release --parallel 4
+      - if: runner.os == 'Windows' && matrix.edition == 'CPU'
+        name: Test TinyASR Live, resident model integrity and queue on Windows
+        timeout-minutes: 8
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $payload = New-Item -ItemType Directory "$env:RUNNER_TEMP/tiny-live-payload"
+          $origin = 'https://github.com/parallaxiserror/ScribaDev/releases/download/tinyasr-api10-r1'
+          foreach($asset in 'tinyasr.dll','en-es-it-pt.tzf.qz','silero_vad.onnx.qz','tinylid.bin.qz','LICENSE','silero.LICENSE'){
+            curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 120 --retry 3 "$origin/$asset" -o "$payload/$asset"
+            if($LASTEXITCODE){throw "Download failed for $asset"}
+          }
+          ./tools/test-blood-tiny-live.ps1 -Exe build/desk/scribadev.exe -Payload $payload.FullName
       - if: runner.os == 'macOS'
         name: Exercise TinyASR Live and TinyLID on Apple Silicon
         timeout-minutes: 8

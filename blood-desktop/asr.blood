@@ -97,6 +97,10 @@ fn model_file(name: str, override: bool) -> str needs { Platform, std.sys.Fs, st
 
 fn speech_settings(args: Vec<str>) -> Speech needs { Platform, std.sys.Env, std.sys.Fs } fails { SpeechError } {
     let cfg = config(profile()) catch { _ => fail .Config }
+    speech_from(args,cfg)?
+}
+
+fn speech_from(args: Vec<str>, cfg: toml.Value) -> Speech needs { Platform, std.sys.Env, std.sys.Fs } fails { SpeechError } {
     let s = Speech {}
     let vad = true
     if cfg.get_table("whisper") is .Some(table) {

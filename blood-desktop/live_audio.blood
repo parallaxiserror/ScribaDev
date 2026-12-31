@@ -1,0 +1,107 @@
+namespace scriba_cli
+
+// Keep the decoder responsive at speech onset. Under load, service the two
+// inputs in alternating, bounded chunks. A growing backlog (or stop) takes
+// priority over intermediate updates. Never change phase at uncommon rates.
+fn live_frames(rate: u64, available: u64, onset: bool, busy: bool, flush: bool) -> u64 {
+    let left = std.num.min(available,rate)
+    if flush { return left }
+    if rate%5 != 0 { return if left == rate { rate } else { 0 } }
+    let packet = rate/5
+    if left < packet { return 0 }
+    if onset { return packet }
+    if available >= rate { return rate }
+    if busy || available >= 3*packet { return std.num.min(2*packet,left/packet*packet) }
+    packet
+}
+
+struct LiveReader {
+    // Owns an open descriptor until close_reader, even across EOF of a growing WAV.
+    raw_fd: i32 = -1
+    rate: u64 = 0
+    channels: u64 = 0
+    raw: std.bytes.Bytes = std.bytes.Bytes.new()
+    pcm: Vec<f32> = []
+    busy: bool = false
+    since_phrase: u64 = 0
+}
+
+fn close_reader(mut reader: LiveReader) needs { std.sys.Fs } {
+    if reader.raw_fd != -1 {
+        std.sys.Fs.close(std.os.from_raw(reader.raw_fd)) catch { _ => () }
+        reader.raw_fd = -1
+    }
+}
+
+fn next_live_audio(path: str, mut r: LiveReader, frame: u64, detecting: bool, flush: bool) -> u64
+    needs { std.sys.Fs } fails { SpeechError } {
+    if r.raw_fd == -1 {
+        if !exists(path) { return 0 }
+        let info = std.sys.Fs.lstat(path) catch { _ => fail .Read }
+        if info.kind != .File { fail .Audio }
+        if info.len < 44 { return 0 }
+        let input = std.sys.Fs.open(path,.Read) catch { _ => fail .Read }
+        r.raw_fd = std.os.into_raw(move input)
+    }
+    let fd = std.os.from_raw(r.raw_fd)
+    defer { let _ = std.os.into_raw(move fd) }
+    let size = std.sys.Fs.size(fd) catch { _ => fail .Read }
+    if size < 44 { fail .Audio }
+    if r.rate == 0 {
+        let h = std.sys.Fs.read_exact_at(fd,0,44) catch { _ => fail .Read }
+        if !scriba.wave_format(h) { fail .Audio }
+        r.rate = scriba.le32(h,24)
+        r.channels = scriba.le16(h,22)
+        if r.rate < 8000 || r.rate > 384000 || r.channels == 0 || r.channels > 32 { fail .Audio }
+        r.pcm = Vec.filled<f32>(16000,0.0)
+    }
+    let stride = r.channels*2
+    let available = (size-44)/stride
+    if available < frame { fail .Audio }
+    let n = live_frames(r.rate,available-frame,r.since_phrase < r.rate,r.busy,flush)
+    // Never give TinyLID more than three seconds, even when catching up.
+    if detecting { n = std.num.min(n,3*r.rate-frame%(3*r.rate)) }
+    if n == 0 { return 0 }
+    r.raw.clear()
+    let got = std.sys.Fs.read_at(fd,44+frame*stride,n*stride,mut r.raw) catch { _ => fail .Read }
+    if got != n*stride { fail .Read }
+    let samples = n*16000/r.rate
+    if !scriba.resample_pcm(r.raw.view_of(),r.rate,r.channels,mut r.pcm[0..samples]) { fail .Audio }
+    n
+}
+
+fn live_tiny_step(api: TinyLiveApi, m: Compact, s: Speech, mut r: LiveReader, mut cursor: StreamCursor,
+                  path: str, who: str, mut lines: Timeline, flush: bool) -> bool
+    needs { Tiny, std.Unsafe, std.sys.Fs, std.sys.Clock } fails { SpeechError } {
+    let n = next_live_audio(path,mut r,cursor.frame,m.lid != 0 && cursor.tiny.handle == 0,flush)?
+    if n == 0 && (!flush || r.rate == 0) { return false }
+    cursor.frame += n
+    let samples = n*16000/r.rate
+    let duration = cursor.frame.to_f64()/r.rate.to_f64()
+    let start = std.sys.Clock.now()
+    feed_tiny_live(api,m,s,mut cursor.tiny,r.pcm[0..samples],duration,who,cursor.offset,mut lines,flush && n == 0)?
+    // Two channels share one inference worker. Reserve half the audio
+    // interval for the other channel when estimating processing pressure.
+    r.busy = elapsed(start)*32000.0 >= samples.to_f64()
+    r.since_phrase += n
+    if !lines.turns.is_empty() { r.since_phrase = 0 }
+    else if !cursor.tiny.partial.is_empty() { r.since_phrase = r.rate }
+    n != 0
+}
+
+test "Live adapts at onset, under pressure, backlog and stop" {
+    for rate in [16000u64,44100u64,48000u64] {
+        let p = rate/5
+        assert live_frames(rate,4*rate,true,true,false) == p
+        assert live_frames(rate,p-1,false,false,false) == 0
+        assert live_frames(rate,2*p,false,false,false) == p
+        assert live_frames(rate,2*p,false,true,false) == 2*p
+        assert live_frames(rate,3*p,false,false,false) == 2*p
+        assert live_frames(rate,rate,false,false,false) == rate
+        assert live_frames(rate,p-1,true,false,true) == p-1
+        assert live_frames(rate,4*rate,true,false,true) == rate
+    }
+    assert live_frames(16001,16000,true,false,false) == 0
+    assert live_frames(16001,16001,true,false,false) == 16001
+    assert live_frames(16001,123,true,false,true) == 123
+}

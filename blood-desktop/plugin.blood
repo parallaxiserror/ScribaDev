@@ -34,9 +34,13 @@ fn local_asset(path: str, size: u64) -> Vec<u8> needs { std.sys.Fs } fails { DbE
     std.sys.Fs.read_exact_at(fd,0,size) catch { _ => fail .Query }
 }
 
-struct Verified { voice: Vec<u8> = [], vad: Vec<u8> = [], lid: Vec<u8> = [] }
+struct Verified { stamps: Vec<std.sys.Stat> = [], voice: Vec<u8> = [], vad: Vec<u8> = [], lid: Vec<u8> = [] }
 
 fn checked_package(dir: str) -> Verified needs { std.sys.Fs } fails { DbError } {
+    verify_assets(dir,true)?
+}
+
+fn verify_assets(dir: str, retain: bool) -> Verified needs { std.sys.Fs } fails { DbError } {
     let root = std.sys.Fs.lstat(dir) catch { _ => fail .Query }
     if root.kind != .Dir { fail .Query }
     let files = tiny_assets()
@@ -52,15 +56,27 @@ fn checked_package(dir: str) -> Verified needs { std.sys.Fs } fails { DbError } 
         let asset = files[i]
         let bytes = local_asset(std.path.join(dir,asset.name),asset.size)?
         if !valid_asset(bytes,asset.size,asset.digest) { fail .Query }
+        if !retain { continue }
         if i == 1 { result.voice = move bytes }
         else if i == 2 { result.vad = move bytes }
         else if i == 3 { result.lid = move bytes }
     }
-    for i in 0..files.len() {
-        let st = std.sys.Fs.lstat(std.path.join(dir,files[i].name)) catch { _ => fail .Query }
-        if st != stamps[i] { fail .Query }
-    }
+    result.stamps = move stamps
+    if !package_unchanged(dir,files,result.stamps) { fail .Query }
     result
+}
+
+// Supplement the per-recording SHA-256 check with a second identity check
+// after warming the model, before the first frame can enter a session.
+fn package_unchanged(dir: str, files: Vec<Asset>, stamps: Vec<std.sys.Stat>) -> bool needs { std.sys.Fs } {
+    if stamps.len() != files.len() { return false }
+    let root = std.sys.Fs.lstat(dir) catch { _ => return false }
+    if root.kind != .Dir { return false }
+    for i in 0..files.len() {
+        let st = std.sys.Fs.lstat(std.path.join(dir,files[i].name)) catch { _ => return false }
+        if st != stamps[i] { return false }
+    }
+    true
 }
 
 fn tiny_fetch(file: Asset, local: str) -> Vec<u8> needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { DbError } {

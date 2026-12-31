@@ -88,6 +88,7 @@ fn feed_tiny_live(api: TinyLiveApi, m: Compact, s: Speech, mut track: TinyLive, 
         if m.lid != 0 {
             // TinyLID sees a bounded initial window. Replay it to the recognizer
             // so language detection never consumes the beginning of the speech.
+            if track.pending.is_empty() { track.pending.reserve(48000) }
             for x in samples { track.pending.push(x) }
             if track.pending.is_empty() || (!finish && track.pending.len() < 48000) { return }
             let code = Vec.filled<u8>(32,0)
@@ -97,7 +98,7 @@ fn feed_tiny_live(api: TinyLiveApi, m: Compact, s: Speech, mut track: TinyLive, 
             while n < 32 && code[n] != 0 { n += 1 }
             if n == 0 {
                 track.skipped += track.pending.len().to_f64()/16000.0
-                track.pending = []
+                track.pending.clear()
                 return
             }
             lang = std.text.from_utf8_slice(code[0..n]) catch { _ => fail .Infer }

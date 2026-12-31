@@ -1,5 +1,7 @@
 # ScribaDev em Blood · revisão r7
 
+> Histórico da r7. Para os pacotes atuais com CUDA embarcado ou CPU e as instruções de verificação, consulte a [revisão r8](desktop22.md).
+
 O [código 28fc714](https://github.com/parallaxiserror/ScribaDev/commit/28fc714f59af35d382574160cbc7bc7fca4c7da8) usa uma distribuição por plataforma. O [pacote Windows x64 do Actions](https://github.com/parallaxiserror/ScribaDev/actions/runs/52975140840) tem CPU e carrega CUDA sob demanda. O [pacote de validação do macOS ARM64](https://github.com/parallaxiserror/ScribaDev/actions/runs/52975140814) inclui Metal. Os artefatos do Actions expiram. A [v1.5 estável](https://github.com/parallaxiserror/ScribaDev/releases/tag/v1.5) continua separada. Consulte o [relatório da r6](desktop14.md) para o histórico.
 
 ## CUDA no Windows
@@ -30,10 +32,10 @@ Para remover a versão atual, use `./scribadev.exe components --cuda --remove`. 
 
 ### Integridade e distribuição
 
-- O [instalador](../../blood-desktop/windows/cuda_install.blood) baixa o manifesto e a assinatura via HTTPS. O [carregador](../../blood-desktop/windows/cuda.blood) verifica Ed25519 com a chave pública incluída no aplicativo antes de usar os dados. Verifica também versão, plataforma, ABI, nomes, tamanhos e hashes. A assinatura protege o manifesto. O ZIP do aplicativo Windows não possui assinatura Authenticode.
+- O [instalador](https://github.com/parallaxiserror/ScribaDev/blob/28fc714f59af35d382574160cbc7bc7fca4c7da8/blood-desktop/windows/cuda_install.blood) baixa o manifesto e a assinatura via HTTPS. O [carregador](https://github.com/parallaxiserror/ScribaDev/blob/28fc714f59af35d382574160cbc7bc7fca4c7da8/blood-desktop/windows/cuda.blood) verifica Ed25519 com a chave pública incluída no aplicativo antes de usar os dados. Verifica também versão, plataforma, ABI, nomes, tamanhos e hashes. A assinatura protege o manifesto. O ZIP do aplicativo Windows não possui assinatura Authenticode.
 - As bibliotecas NVIDIA vêm diretamente do fornecedor. Os dois arquivos compactados têm SHA-256 fixado no aplicativo. O instalador extrai apenas as três DLLs esperadas. A versão preparada é verificada antes de substituir a instalação anterior. Um bloqueio serializa instalação e remoção.
 - O diretório ativo fica em `%LOCALAPPDATA%\ScribaDev\plugins\cuda\blood-cuda-ggml182-r1`. A cada carga, a verificação SHA-256 usa blocos de 1 MiB e mantém os arquivos bloqueados contra escrita até o carregamento. Um arquivo extra impede a carga e a remoção automática. Downloads inválidos são descartados. A falta do plugin, uma falha de integridade ou uma falha de inferência local permitem voltar à CPU.
-- O [workflow do acelerador](../../.github/workflows/blood-cuda.yml) é independente do [desktop](../../.github/workflows/blood-desktop.yml). A compilação do desktop dispensa NVCC. A distribuição rejeita DLLs CUDA no ZIP principal. O build do componente usa Whisper 1.8.2 e CUDA 13.5.1. O [gerador](../../tools/blood-cuda.mjs) verifica os runtimes e produz um manifesto assinado e uma chave pública para revisão. O workflow produz um candidato com chave efêmera. Para outra versão, atualize o identificador no gerador e no carregador, revise a chave e os artefatos e compile o desktop com a chave daquela versão. Um candidato do CI com outra chave não substitui a r1.
+- O [workflow do acelerador](https://github.com/parallaxiserror/ScribaDev/blob/28fc714f59af35d382574160cbc7bc7fca4c7da8/.github/workflows/blood-cuda.yml) é independente do [desktop](https://github.com/parallaxiserror/ScribaDev/blob/28fc714f59af35d382574160cbc7bc7fca4c7da8/.github/workflows/blood-desktop.yml). A compilação do desktop dispensa NVCC. A distribuição rejeita DLLs CUDA no ZIP principal. O build do componente usa Whisper 1.8.2 e CUDA 13.5.1. O [gerador](https://github.com/parallaxiserror/ScribaDev/blob/28fc714f59af35d382574160cbc7bc7fca4c7da8/tools/blood-cuda.mjs) verifica os runtimes e produz um manifesto assinado e uma chave pública para revisão. O workflow produz um candidato com chave efêmera. Para outra versão, atualize o identificador no gerador e no carregador, revise a chave e os artefatos e compile o desktop com a chave daquela versão. Um candidato do CI com outra chave não substitui a r1.
 - A r1 publicada foi compilada e testada localmente. O [job de compilação independente](https://github.com/parallaxiserror/ScribaDev/actions/runs/52974224706) passou e gerou um candidato separado para Windows x64. A r1 usa a chave revisada junto com o desktop. O download em um perfil vazio levou 66,92 s nesta conexão, incluindo descompactação, validação e carga. A transferência totalizou 476.213.247 bytes (454,15 MiB) e a instalação do componente ocupa 598.460.380 bytes (570,74 MiB). Reserve espaço para os arquivos temporários e uma eventual versão anterior.
 
 ## Interface e recursos
@@ -44,7 +46,7 @@ Para remover a versão atual, use `./scribadev.exe components --cuda --remove`. 
 
 ## Verificação e tamanhos
 
-O Windows passou nas cinco suítes CTest em 26,87 s. Foram 54 testes unitários sem cache, cinco cenários com serviços de IA simulados, integração do ZIP extraído, 69 chamadas equivalentes de CLI com reversão e o teste de bandeja em janela oculta. O [teste de CUDA](../../tools/test-blood-cuda.ps1) executou 28 verificações na RTX 4070 Laptop. Alterações de um byte no manifesto, na assinatura e em cada DLL foram rejeitadas. Também foram exercitados diretório com espaço e acento, substituição inválida, arquivo inesperado, reparo e remoção. Um perfil novo baixou a r1 da internet. Em outro perfil, a transcrição de um áudio em português registrou CUDA.
+O Windows passou nas cinco suítes CTest em 26,87 s. Foram 54 testes unitários sem cache, cinco cenários com serviços de IA simulados, integração do ZIP extraído, 69 chamadas equivalentes de CLI com reversão e o teste de bandeja em janela oculta. O [teste de CUDA](https://github.com/parallaxiserror/ScribaDev/blob/28fc714f59af35d382574160cbc7bc7fca4c7da8/tools/test-blood-cuda.ps1) executou 28 verificações na RTX 4070 Laptop. Alterações de um byte no manifesto, na assinatura e em cada DLL foram rejeitadas. Também foram exercitados diretório com espaço e acento, substituição inválida, arquivo inesperado, reparo e remoção. Um perfil novo baixou a r1 da internet. Em outro perfil, a transcrição de um áudio em português registrou CUDA.
 
 O alvo principal foi configurado em 65,64 s e compilado em 43,90 s com quatro tarefas simultâneas. O componente com vários alvos CUDA foi configurado em 34,6 s e compilado em 1.196,99 s com sete tarefas. Os tempos incluem concorrência com outras compilações e capturas. O custo do NVCC só se aplica à construção do componente.
 
@@ -83,7 +85,7 @@ A prévia de perfil ainda difere em 48,67% dos pixels a 100% e 54,02% a 150%. As
 
 ## Desempenho no Windows
 
-Para explorar os resultados, salve o [comparativo interativo](desempenho21.html) e abra-o no navegador. Os resultados comparam processos novos em um Core Ultra 9 185H com GeForce RTX 4070 Laptop de 8 GB. O [coletor](../../tools/bench-blood.ps1) e o [roteiro da r7](reproduce21.ps1) alternam a ordem, descartam o aquecimento e medem cinco rodadas por variante. As tabelas trazem medianas e variação percentual em relação à referência. Valores negativos indicam uma redução de tempo ou de memória. O pico corresponde ao conjunto de trabalho do processo no Windows, sem somar processos filhos ou VRAM. A verificação via lançador espera pelo processo filho e mede apenas a memória do pai. O diagnóstico executa verificações diferentes em cada implementação. Essas duas medidas não representam tempo até a primeira interação.
+Para explorar os resultados, salve o [comparativo interativo](desempenho21.html) e abra-o no navegador. Os resultados comparam processos novos em um Core Ultra 9 185H com GeForce RTX 4070 Laptop de 8 GB. O [coletor](https://github.com/parallaxiserror/ScribaDev/blob/28fc714f59af35d382574160cbc7bc7fca4c7da8/tools/bench-blood.ps1) e o [roteiro da r7](reproduce21.ps1) alternam a ordem, descartam o aquecimento e medem cinco rodadas por variante. As tabelas trazem medianas e variação percentual em relação à referência. Valores negativos indicam uma redução de tempo ou de memória. O pico corresponde ao conjunto de trabalho do processo no Windows, sem somar processos filhos ou VRAM. A verificação via lançador espera pelo processo filho e mede apenas a memória do pai. O diagnóstico executa verificações diferentes em cada implementação. Essas duas medidas não representam tempo até a primeira interação.
 
 São 405 medições distintas, com 350 de uso geral, 45 de transcrição no teste específico de GPU e 10 de carregamento. A série CUDA r7 aparece em duas tabelas. As linhas de base de cada experimento foram coletadas em momentos diferentes. Compare as colunas de uma mesma tabela. Variações pequenas ou resultados isolados com apenas cinco repetições podem refletir a carga da máquina.
 
@@ -145,7 +147,7 @@ São 405 medições distintas, com 350 de uso geral, 45 de transcrição no test
 
 ### Transcrição local
 
-O [áudio de teste em português](../../tests/fixtures/reuniao_exemplo/mic.wav) tem cerca de 20,3 s. Os outros cenários repetem o PCM quatro e dezesseis vezes. O teste usa Whisper Tiny externo, seis threads configuradas, beam 1 e VAD desligado. A validação exige o dispositivo correto nos metadados e a expressão “Bom dia” no texto. As medições incluem abertura, validação, inicialização e inferência. Elas não estimam a qualidade linguística nem os tempos do Large V3 Turbo.
+O [áudio de teste em português](https://github.com/parallaxiserror/ScribaDev/blob/28fc714f59af35d382574160cbc7bc7fca4c7da8/tests/fixtures/reuniao_exemplo/mic.wav) tem cerca de 20,3 s. Os outros cenários repetem o PCM quatro e dezesseis vezes. O teste usa Whisper Tiny externo, seis threads configuradas, beam 1 e VAD desligado. A validação exige o dispositivo correto nos metadados e a expressão “Bom dia” no texto. As medições incluem abertura, validação, inicialização e inferência. Elas não estimam a qualidade linguística nem os tempos do Large V3 Turbo.
 
 #### CPU comparada à CUDA na r7
 
@@ -171,7 +173,7 @@ O [teste de carga](load21.ps1) executou `components --cuda` sem transcrever. A m
 
 ## Como repetir
 
-Use PowerShell 7 com CMake e as ferramentas de desenvolvimento do Visual Studio no PATH. Prepare as dependências conforme o [workflow do desktop](../../.github/workflows/blood-desktop.yml) e extraia os pacotes em diretórios distintos. Para habilitar as comparações de CUDA, use uma GPU compatível e a pasta com os cinco arquivos de instalação offline. A versão anterior de referência é o ZIP r6 com o executável de SHA-256 `761BC3514819A03F3BB10577472EA9DF7607ED7E1FF50872319A1A39A97C19BE`.
+Use PowerShell 7 com CMake e as ferramentas de desenvolvimento do Visual Studio no PATH. Prepare as dependências conforme o [workflow do desktop](https://github.com/parallaxiserror/ScribaDev/blob/28fc714f59af35d382574160cbc7bc7fca4c7da8/.github/workflows/blood-desktop.yml) e extraia os pacotes em diretórios distintos. Para habilitar as comparações de CUDA, use uma GPU compatível e a pasta com os cinco arquivos de instalação offline. A versão anterior de referência é o ZIP r6 com o executável de SHA-256 `761BC3514819A03F3BB10577472EA9DF7607ED7E1FF50872319A1A39A97C19BE`.
 
 ```powershell
 ./tools/compare-blood-cli.ps1 -Candidate dist/r7

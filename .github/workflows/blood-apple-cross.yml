@@ -1,0 +1,68 @@
+name: Blood Apple SDK cross-link
+on:
+  workflow_dispatch:
+  push:
+    branches: [port/blood]
+    paths: ['blood/**', 'blood-cli/**', 'blood-desktop/**', '.github/workflows/blood-apple-cross.yml']
+permissions:
+  contents: read
+jobs:
+  objects:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+      - run: cmake -P tools/blood-sdk.cmake
+      - shell: pwsh
+        run: |
+          $env:PATH="$(Get-Content build/blood-bin.txt);$env:PATH"
+          cmake -G Ninja -S blood-desktop -B build/emit -DSCRIBA_ENGINE=OFF -DBUILD_TESTING=OFF -DSCRIBA_EMIT_APPLE_IR=ON
+          if ($LASTEXITCODE) {exit 1}
+          cmake --build build/emit
+          if ($LASTEXITCODE) {exit 1}
+          $out=New-Item -ItemType Directory build/objects
+          Copy-Item build/emit/ir/native $out -Recurse
+          $clang=(Get-Command clang.exe).Source
+          $shards=Get-ChildItem build/emit/ir/*.ll
+          if (!$shards.Count) {throw 'No Blood IR'}
+          $shards | ForEach-Object -Parallel {
+              $dest=Join-Path ($using:out).FullName ($_.BaseName+'.o')
+              & $using:clang -Wno-override-module -target arm64-apple-macos14.2 -c $_.FullName -o $dest
+              if ($LASTEXITCODE) {throw $_.Name}
+          } -ThrottleLimit 3
+          if ((Get-ChildItem build/objects/*.o).Count -ne $shards.Count) {throw 'Missing ARM64 object'}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apple-objects
+          path: build/objects/
+          retention-days: 1
+          if-no-files-found: error
+  link:
+    needs: objects
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: apple-objects
+          path: build/objects
+      - run: cmake -P tools/speech_archives.cmake
+      - name: Cross-link the app and Metal, CoreAudio and speaker engines for Apple Silicon
+        run: |
+          cmake -S blood-desktop -B build/apple -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+            -DCMAKE_SYSTEM_NAME=Darwin -DCMAKE_SYSTEM_PROCESSOR=arm64 -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=14.2 -DSCRIBA_METAL=ON -DSCRIBA_DIARIZATION=ON \
+            "-DSCRIBA_APPLE_OBJECTS=$PWD/build/objects"
+          cmake --build build/apple --parallel 4
+          for file in build/apple/scribadev build/apple/libscriba_whisper.dylib build/apple/libscriba_voices.dylib; do
+            test "$(lipo -archs "$file")" = arm64
+            otool -L "$file"
+            if otool -L "$file" | grep -Eq '(Qt[A-Z]|scriba_desktop|Python)'; then exit 1; fi
+          done
+          echo "Linked arm64 app and engines. Execution is covered separately on macOS arm64." >> "$GITHUB_STEP_SUMMARY"

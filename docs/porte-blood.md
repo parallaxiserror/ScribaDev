@@ -2,6 +2,8 @@
 
 A branch `port/blood` parte de `cef122f`, depois do lançamento v1.5. A compilação padrão sem `SCRIBA_BLOOD` continua disponível para comparar o comportamento. A interface ainda usa Qt 6. Nenhuma alteração deste experimento foi publicada na v1.5.
 
+A [terceira etapa do porte](blood/ledger.md) traz apontamentos e planilhas em Blood, vocabulário ao vivo, temas, testes de Whisper e medições atualizadas.
+
 A [segunda etapa do porte](blood/cli.md) inclui a CLI independente, a validação das 376 capturas em quatro temas e os novos benchmarks. As medições ao fim deste documento são o histórico da primeira etapa.
 
 ## O que roda em Blood
@@ -15,7 +17,7 @@ A [segunda etapa do porte](blood/cli.md) inclui a CLI independente, a validaçã
 | Chamadas, modelos e horas | [Transições](../blood/calls.blood), [recomendação por hardware, limites de threads e beam](../blood/hardware.blood), [arredondamento e sugestão de horários](../blood/hours.blood). |
 | Integração | [CMake](../native/blood.cmake) gera o cabeçalho C da mesma revisão que produz a biblioteca. O código de integração verifica o erro da última chamada no próprio thread. |
 
-A [CLI em Blood](../blood-cli/main.blood) implementa versão, ajuda, busca, exibição, reconstrução do índice, leitura de transcrição ao vivo e listagem de horas nos [casos documentados](blood/cli.md). O iniciador do macOS foi migrado no código e aguarda validação no Mac. Continuam em C++ as janelas, controles, atalhos, bandeja, edição de configurações, gravação de horas, relatórios, exportações, integrações, captura do sistema e coordenação dos motores. O TinyASR continua como plugin opcional. O Whisper Tiny só aparece nos testes de inferência. A referência de produção continua a recomendar modelos conforme o hardware.
+A [CLI em Blood](../blood-cli/main.blood) implementa versão, ajuda, busca, exibição, reconstrução do índice, leitura de transcrição ao vivo e os [comandos de apontamento e planilhas](blood/ledger.md). O iniciador do macOS foi migrado no código e aguarda validação no Mac. Continuam em C++ as janelas, controles, atalhos, bandeja, edição de configurações, edição gráfica de horas, relatórios, integrações, captura do sistema e coordenação dos motores. O TinyASR continua como plugin opcional. O Whisper Tiny só aparece nos testes de inferência. A referência de produção continua a recomendar modelos conforme o hardware.
 
 ## Portes pesquisados
 

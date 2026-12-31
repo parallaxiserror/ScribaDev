@@ -1,5 +1,7 @@
 # ScribaDev · Native desktop
 
+> The `port/blood` branch contains an [experimental Blood port](docs/porte-blood.md) and [Windows benchmarks](docs/blood/ledger.md). Downloads below are for the stable C++ and Qt release.
+
 [**Download v1.5**](https://github.com/parallaxiserror/ScribaDev/releases/tag/v1.5) · [Build guide in Portuguese](docs/desktop-nativo.md) · [v1.5 validation](docs/validacao-v1.5.md) · [Earlier tests](docs/resultado-cpp9.md) · [Português](README.md)
 
 This fork provides a desktop app and CLI built with **C++20, Qt 6 and whisper.cpp**. The standard package ships without transcription weights and requires no Python runtime.

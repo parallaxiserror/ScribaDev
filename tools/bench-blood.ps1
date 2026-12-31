@@ -4,6 +4,7 @@ param(
     [string]$Reference='build/cpp',
     [string]$Candidate='build/port',
     [string]$Output='build/blood-results.csv',
+    [string]$ExperimentalASR,
     [ValidateRange(3,100)][int]$Rounds=5
 )
 $ErrorActionPreference='Stop'
@@ -50,13 +51,13 @@ public static class ScribaBenchMode {
     $meetings="$($profile.FullName.Replace('\','/'))/meetings"
     foreach($i in 1..100) {
         $folder=New-Item -Type Directory -Path "$meetings/$i" -Force
-        '{"status":"done","title":"Reunião de projeto","started_at":"2026-07-09T10:00:00","duration_seconds":120}' | Set-Content "$folder/meta.json"
+        '{"status":"done","title":"Reunião de projeto","started_at":"2026-07-09T10:00:00","ended_at":"2026-07-09T10:15:00","duration_seconds":900}' | Set-Content "$folder/meta.json"
         "# Reunião $i`n## Resumo`nAção pendente`n## Transcrição completa`nOlá!" | Set-Content "$folder/notas.md"
     }
     '{"start":1.15,"text":"Olá"}' | Set-Content "$meetings/1/mic.live.jsonl"
     foreach($k in 0,1){
         $dir=New-Item -Type Directory -Path "$profile/$k/ScribaDev" -Force
-        "[output]`nrecordings_dir = '$meetings'" | Set-Content "$dir/config.toml"
+        "[output]`nrecordings_dir = '$meetings'`n[timesheet]`nenabled = true`n[whisper]`nbeam_size = 1`nvad_filter = false`ncpu_threads = 6`nlanguage = 'pt'" | Set-Content "$dir/config.toml"
     }
     $tasks=[ordered]@{
         version=@('scribadev.exe','--version')
@@ -64,18 +65,37 @@ public static class ScribaBenchMode {
         search100=@('scribadev.exe','search','reunião')
         show=@('scribadev.exe','show','1','--transcript','--json')
         live=@('scribadev.exe','live','--pasta',"$meetings/1",'--json')
+        hourAdd=@('scribadev.exe','timesheet','add','--client','Área de teste','--project','OS 123','--date','2026-07-09','--start','08:00','--end','09:00','--extra','--json')
+        hourList=@('scribadev.exe','timesheet','list','--month','2026-07')
+        hourSync=@('scribadev.exe','timesheet','sync')
+        hourBackup=@('scribadev.exe','timesheet','backup')
+        hourExport=@('scribadev.exe','timesheet','export','--month','2026-07')
+        hourImport=@('scribadev.exe','timesheet','import')
         wav=@('scriba-wav.exe','inspect',"$fixture/mic.wav")
         gui=@('ScribaDevApp.exe','--check-runtime')
         doctor=@('scribadev.exe','doctor','--ui')
         speech=@('check-speech.exe',$fixture,$model)
     }
+    if($ExperimentalASR){
+        $asr=(Resolve-Path $ExperimentalASR).Path
+        $tasks.greedy=@('scribadev.exe','transcribe')
+    }
     $outputs=@{}
     $data=foreach($task in $tasks.Keys){
-        $command=$tasks[$task]
         for($i=0;$i -le $Rounds;++$i){
             foreach($k in @(($i%2),(1-$i%2))){
                 $bin=$runs[$k]
-                $info=[Diagnostics.ProcessStartInfo]::new("$bin/$($command[0])")
+                $command=$tasks[$task]
+                $exe="$bin/$($command[0])"
+                if($task -eq 'hourExport'){$command+=@('--out',"$profile/$k/export")}
+                if($task -eq 'hourImport'){$command+=@("$profile/$k/export/Apontamento_2026-07.xlsx",'--dry-run')}
+                if($task -eq 'greedy'){
+                    $session=New-Item -Type Directory "$profile/$k/audio-$i" -Force
+                    Copy-Item "$fixture/meta.json","$fixture/mic.wav" -Destination $session
+                    if($k -eq 0){$command+=@($session.FullName,'--model',$model,'--cpu')}
+                    else {$exe=$asr; $command=@('scriba-asr.exe',$model,'pt',"$session/mic.wav")}
+                }
+                $info=[Diagnostics.ProcessStartInfo]::new($exe)
                 $info.UseShellExecute=$false
                 $info.CreateNoWindow=$true
                 $info.RedirectStandardOutput=$info.RedirectStandardError=$true
@@ -86,6 +106,7 @@ public static class ScribaBenchMode {
                 $info.Environment['PATH']="$bin;$env:SystemRoot\System32;$env:SystemRoot"
                 $info.Environment.Remove('QT_PLUGIN_PATH') | Out-Null
                 $info.Environment.Remove('SCRIBA_WHISPER_MODEL') | Out-Null
+                if($task -eq 'greedy'){$info.Environment['BLOOD_THREADS']='6'}
                 $info.WorkingDirectory=$bin
                 $command | Select-Object -Skip 1 | ForEach-Object {$info.ArgumentList.Add($_)}
                 $timer=[Diagnostics.Stopwatch]::StartNew()
@@ -104,9 +125,24 @@ public static class ScribaBenchMode {
                         if($task -eq 'search100' -and $text -notmatch '20 resultado'){throw "Busca incompleta"}
                         $outputs[$task]=$text
                     }
+                    $engine=@('C++','Blood+Qt')[$k]
+                    if($task.StartsWith('hour')){
+                        $value=$stdout.Result.ReplaceLineEndings().Trim().Replace("$profile/$k","PROFILE").Replace("$profile\$k","PROFILE")
+                        if($task -eq 'hourExport'){$value=(Get-FileHash $stdout.Result.Trim().Substring(11)).Hash}
+                        if($outputs.ContainsKey("$task-$i") -and $value -cne $outputs["$task-$i"]){throw "Divergência em $task ($value)"}
+                        $outputs["$task-$i"]=$value
+                    }
+                    if($task -eq 'greedy'){
+                        $engine=@('whisper.cpp+app','phonema')[$k]
+                        if($k -eq 0){$lines=Get-Content "$session/transcript.json" -Raw | ConvertFrom-Json}
+                        else {$lines=($stdout.Result | ConvertFrom-Json).segments}
+                        $spoken=($lines.text -join ' ').Trim()
+                        if(!$spoken){throw "Transcrição vazia em $engine"}
+                        if(!$i){Write-Host "$engine - $spoken"}
+                    }
                     if($i){
                         [pscustomobject]@{
-                            Test=$task; Engine=@('C++','Blood+Qt')[$k]; Round=$i
+                            Test=$task; Engine=$engine; Round=$i
                             WallMs=[math]::Round($timer.Elapsed.TotalMilliseconds,3)
                             PeakBytes=[ScribaBenchMode]::Peak($p.Handle)
                         }

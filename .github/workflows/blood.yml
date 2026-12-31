@@ -1,9 +1,14 @@
 name: Blood experimental
 on:
   workflow_dispatch:
+    inputs:
+      phonema:
+        description: "Test the experimental Phonema engine separately"
+        type: boolean
+        default: false
   push:
     branches: [port/blood]
-    paths: ['blood/**', 'blood-cli/**', 'native/**', 'tools/**', '.github/workflows/blood.yml']
+    paths: ['blood/**', 'blood-cli/**', 'blood-asr/**', 'native/**', 'tools/**', '.github/workflows/blood.yml']
 permissions:
   contents: read
 jobs:
@@ -30,6 +35,12 @@ jobs:
           ctest --test-dir build/cli-only -C Release --output-on-failure
       - run: cmake -P tools/qt-sdk.cmake
       - run: cmake -DSCRIBA_SPEECH_TESTS=ON -P tools/speech_model.cmake
+      - name: Check experimental Blood ASR separately from the desktop package
+        if: github.event_name == 'workflow_dispatch' && inputs.phonema
+        run: |
+          cmake -S blood-asr -B build/asr-only
+          cmake --build build/asr-only --config Release
+          ctest --test-dir build/asr-only -C Release --output-on-failure
       - if: runner.os == 'Windows'
         shell: pwsh
         run: ./tools/native-windows.ps1 -Blood -Stage dist/blood
@@ -38,3 +49,15 @@ jobs:
           SCRIBA_BLOOD: 'ON'
           BUILD_DIR: build/blood-metal
         run: bash tools/native-macos.sh
+      - name: Compare Apple Silicon UI against C++ on the same runner
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          cmake -S native -B build/cpp-reference -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="${QT_ROOT_DIR:-$PWD/build/qt/6.11.3/macos}" \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=14.2 \
+            -DBUILD_TESTING=OFF -DSCRIBA_BLOOD=OFF -DSCRIBA_METAL=ON -DSCRIBA_DIARIZATION=ON
+          cmake --build build/cpp-reference --target ScribaDevApp --parallel 4
+          export QT_QPA_FONTDIR="/System/Library/Fonts/Supplemental"
+          cmake -Dreference=build/cpp-reference -Dcandidate=build/blood-metal \
+            -Doutput=build/visual-apple -P tools/compare-blood-frames.cmake

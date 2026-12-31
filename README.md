@@ -1,6 +1,6 @@
 # ScribaDev · Desktop nativo
 
-> A branch `port/blood` contém o [porte experimental para Blood e as medições](docs/porte-blood.md). Os downloads abaixo correspondem à versão estável em C++ e Qt.
+> A branch `port/blood` contém o [porte experimental para Blood](docs/porte-blood.md) e o [comparativo atualizado](docs/blood/ledger.md). Os downloads abaixo correspondem à versão estável em C++ e Qt.
 
 [**Baixar a versão v1.5**](https://github.com/parallaxiserror/ScribaDev/releases/tag/v1.5) · [Guia nativo](docs/desktop-nativo.md) · [Validação da v1.5](docs/validacao-v1.5.md) · [Testes anteriores](docs/resultado-cpp9.md) · [English](README.en.md)
 

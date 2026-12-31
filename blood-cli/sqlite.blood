@@ -3,6 +3,9 @@ namespace scriba_cli
 // The OS supplies SQLite on both supported 64-bit targets. Handles are
 // opaque addresses. SQLite copies bound bytes immediately (SQLITE_TRANSIENT).
 extern service Sql {
+    fn backup_init(dest: u64, dest_name: std.ffi.CStr, src: u64, src_name: std.ffi.CStr) -> u64 = "sqlite3_backup_init"
+    fn backup_step(op: u64, pages: i32) -> i32 = "sqlite3_backup_step"
+    fn backup_finish(op: u64) -> i32 = "sqlite3_backup_finish"
     fn open(@ptr file: [u8], mut db: u64, flags: i32, vfs: u64) -> i32 = "sqlite3_open_v2"
     fn close(db: u64) -> i32 = "sqlite3_close"
     fn timeout(db: u64, ms: i32) -> i32 = "sqlite3_busy_timeout"

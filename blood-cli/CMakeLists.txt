@@ -10,6 +10,7 @@ set(package "${CMAKE_CURRENT_BINARY_DIR}/src")
 file(MAKE_DIRECTORY "${package}")
 if(WIN32)
     set(platform windows)
+    set(cli_lto --lto full)
     set(suffix ".exe")
     configure_file("${sources}/../scriba/assets/scriba.ico" "${package}/scriba.ico" COPYONLY)
     set(icon "${package}/scriba.ico")
@@ -28,6 +29,7 @@ if(NOT SCRIBA_BLOOD_OFFLINE)
     execute_process(COMMAND "${BLOOD_EXECUTABLE}" pkg fetch
         WORKING_DIRECTORY "${package}" COMMAND_ERROR_IS_FATAL ANY)
 endif()
+list(APPEND parts "${sources}/../blood/hours.blood")
 foreach(src IN LISTS parts)
     get_filename_component(part "${src}" NAME)
     configure_file("${src}" "${package}/${part}" @ONLY)
@@ -36,7 +38,7 @@ endforeach()
 set(output "${CMAKE_CURRENT_BINARY_DIR}/scribadev${suffix}")
 add_custom_command(OUTPUT "${output}"
     COMMAND "${CMAKE_COMMAND}" -E env BLOOD_CPU=generic "${BLOOD_EXECUTABLE}"
-        build scriba_cli.main --offline --release --opt z -o "${output}"
+        build scriba_cli.main --offline --release --opt z ${cli_lto} -o "${output}"
     WORKING_DIRECTORY "${package}" DEPENDS ${inputs} "${BLOOD_EXECUTABLE}" VERBATIM)
 add_custom_target(blood-cli ALL DEPENDS "${output}")
 if(NOT PROJECT_IS_TOP_LEVEL)

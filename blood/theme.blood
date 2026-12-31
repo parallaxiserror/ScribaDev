@@ -1,0 +1,215 @@
+namespace scriba
+
+// Round half to even, as in the original desktop's point-size scaling.
+fn point_size(base: f64, zoom: f64) -> i64 {
+    let value = base*zoom
+    let low = value.floor().to_i64()
+    let fraction = value - low.to_f64()
+    let delta: i64 = if fraction > 0.5 || (fraction == 0.5 && low % 2 == 1) { 1 } else { 0 }
+    std.num.max(1,low+delta)
+}
+
+// Presentation tokens are plain UTF-8. No Qt types cross the ABI.
+fn theme_text(slug: str, dark: bool, zoom: f64) -> str {
+    let name = slug.clone()
+    if name != "sublime" && name != "claude" && name != "light" && name != "vscode" {
+        name = if dark { "vscode" } else { "light" }
+    }
+    let text = ""
+    let radius: i64 = 0
+    let small: i64 = 0
+    if name == "vscode" {
+        text.push("name=vscode\n")
+        text.push("label=Escuro (VS Code)\n")
+        text.push("dark=True\n")
+        text.push("bg=#1f1f1f\n")
+        text.push("bg2=#26262b\n")
+        text.push("surface=#252526\n")
+        text.push("field=#2d2d2d\n")
+        text.push("overlay=#2b2b2b\n")
+        text.push("border=#333333\n")
+        text.push("border_strong=#454545\n")
+        text.push("text=#d4d4d4\n")
+        text.push("muted=#9d9d9d\n")
+        text.push("faint=#6e6e6e\n")
+        text.push("accent=#0e639c\n")
+        text.push("accent_hover=#1177bb\n")
+        text.push("accent_press=#0d5289\n")
+        text.push("on_accent=#ffffff\n")
+        text.push("ok=#4ec9b0\n")
+        text.push("warn=#d7ba7d\n")
+        text.push("rec=#f14c4c\n")
+        text.push("rec_dim=#7a2626\n")
+        text.push("info=#3794ff\n")
+        text.push("highlight=#ffe14d\n")
+        text.push("highlight_current=#ff8c1a\n")
+        text.push("on_highlight=#1f1f1f\n")
+        text.push("code_bg=#181818\n")
+        text.push("code_err=#f14c4c\n")
+        text.push("selection_bg=#264f78\n")
+        text.push("selection_fg=#ffffff\n")
+        radius = 6
+        small = 4
+    }
+    else if name == "sublime" {
+        text.push("name=sublime\n")
+        text.push("label=Escuro (Sublime/Mariana)\n")
+        text.push("dark=True\n")
+        text.push("bg=#2d3540\n")
+        text.push("bg2=#333e4c\n")
+        text.push("surface=#343d46\n")
+        text.push("field=#3b4553\n")
+        text.push("overlay=#343d46\n")
+        text.push("border=#3f4954\n")
+        text.push("border_strong=#556071\n")
+        text.push("text=#d8dee9\n")
+        text.push("muted=#a6accd\n")
+        text.push("faint=#7a8aa0\n")
+        text.push("accent=#6699cc\n")
+        text.push("accent_hover=#7aa8d6\n")
+        text.push("accent_press=#5589bd\n")
+        text.push("on_accent=#10151b\n")
+        text.push("ok=#99c794\n")
+        text.push("warn=#fac761\n")
+        text.push("rec=#ec5f67\n")
+        text.push("rec_dim=#7a3236\n")
+        text.push("info=#5fb3b3\n")
+        text.push("highlight=#fac761\n")
+        text.push("highlight_current=#f9ae58\n")
+        text.push("on_highlight=#2d3540\n")
+        text.push("code_bg=#232a33\n")
+        text.push("code_err=#ec5f67\n")
+        text.push("selection_bg=#4e5a65\n")
+        text.push("selection_fg=#ffffff\n")
+        radius = 6
+        small = 4
+    }
+    else if name == "claude" {
+        text.push("name=claude\n")
+        text.push("label=Escuro (Claude)\n")
+        text.push("dark=True\n")
+        text.push("bg=#262624\n")
+        text.push("bg2=#2d2a26\n")
+        text.push("surface=#2f2e2b\n")
+        text.push("field=#35342f\n")
+        text.push("overlay=#2f2e2b\n")
+        text.push("border=#3d3a33\n")
+        text.push("border_strong=#514c40\n")
+        text.push("text=#ece9e3\n")
+        text.push("muted=#a39d91\n")
+        text.push("faint=#736e62\n")
+        text.push("accent=#b85c3c\n")
+        text.push("accent_hover=#c96442\n")
+        text.push("accent_press=#a04f33\n")
+        text.push("on_accent=#ffffff\n")
+        text.push("ok=#87a96b\n")
+        text.push("warn=#d9a441\n")
+        text.push("rec=#e5484d\n")
+        text.push("rec_dim=#7a2f2c\n")
+        text.push("info=#6a9ec9\n")
+        text.push("highlight=#f2c94c\n")
+        text.push("highlight_current=#f2994a\n")
+        text.push("on_highlight=#262624\n")
+        text.push("code_bg=#1f1e1c\n")
+        text.push("code_err=#e5484d\n")
+        text.push("selection_bg=#4a3b2f\n")
+        text.push("selection_fg=#ffffff\n")
+        radius = 8
+        small = 5
+    }
+    else if name == "light" {
+        text.push("name=light\n")
+        text.push("label=Claro\n")
+        text.push("dark=False\n")
+        text.push("bg=#f4f6f8\n")
+        text.push("bg2=#eef1f6\n")
+        text.push("surface=#ffffff\n")
+        text.push("field=#ffffff\n")
+        text.push("overlay=#ffffff\n")
+        text.push("border=#dde1e6\n")
+        text.push("border_strong=#b6bfca\n")
+        text.push("text=#1a1d21\n")
+        text.push("muted=#586170\n")
+        text.push("faint=#8a929e\n")
+        text.push("accent=#0067c0\n")
+        text.push("accent_hover=#0078d4\n")
+        text.push("accent_press=#005ba1\n")
+        text.push("on_accent=#ffffff\n")
+        text.push("ok=#1a7f37\n")
+        text.push("warn=#8a5d00\n")
+        text.push("rec=#c9302f\n")
+        text.push("rec_dim=#e5a3a2\n")
+        text.push("info=#0067c0\n")
+        text.push("highlight=#ffd23f\n")
+        text.push("highlight_current=#f08000\n")
+        text.push("on_highlight=#1f1f1f\n")
+        text.push("code_bg=#eef1f5\n")
+        text.push("code_err=#c9302f\n")
+        text.push("selection_bg=#cce4f7\n")
+        text.push("selection_fg=#1f1f1f\n")
+        radius = 6
+        small = 4
+    }
+    text.push("font_family=Inter\nfont_mono=Cascadia Code\n")
+    text.push("font_size=${point_size(9.0,zoom)}\nfont_size_small=${point_size(8.0,zoom)}\n")
+    text.push("radius=$radius\nradius_sm=$small\nfield_radius=${radius+3}\n")
+    text.push("ui=\"Inter\", \"Segoe UI Variable\", \"Segoe UI\", \"sans-serif\"\n")
+    text
+}
+
+fn emit_bytes(text: str, mut output: [u8]) -> u64 {
+    let n = text.len()
+    if n <= output.len {
+        for i in 0..n { output[i] = text.byte(i) }
+    }
+    n
+}
+
+@export("scriba_theme")
+pub fn theme(slug: [u8], dark: bool, zoom: f64, mut output: [u8]) -> u64 {
+    if !zoom.is_finite() || zoom > 1000.0 || zoom < 0.0 { return 0 }
+    let name = std.text.from_utf8_slice(slug) catch { _ => return 0 }
+    emit_bytes(theme_text(name,dark,zoom),mut output)
+}
+
+// Values can contain '=' or template markers themselves. Read each name
+// and value from the input exactly once, and never expand a replacement.
+fn substitute(source: str, entries: str) -> Option<str> {
+    let tokens = Map.new<str,str>()
+    for entry in entries.split("\u{0}") {
+        if entry.is_empty() { continue }
+        let equal = entry.find("=") catch { _ => return .None }
+        tokens.insert(entry[0..equal].clone(),entry[equal+1..entry.len()].clone())
+    }
+    let result = ""
+    let offset: u64 = 0
+    let marker = "\u{24}{"
+    while offset < source.len() {
+        let .Some(start) = std.text.find_sub_in(source,offset,source.len(),marker) else { break }
+        let .Some(end) = std.text.find_sub_in(source,start+2,source.len(),"}") else { return .None }
+        result.push(source[offset..start])
+        let replacement = tokens.get(source[start+2..end].clone()) catch { _ => return .None }
+        result.push(replacement)
+        offset = end+1
+    }
+    result.push(source[offset..source.len()])
+    .Some(result)
+}
+
+@export("scriba_style")
+pub fn style(source: [u8], entries: [u8], mut output: [u8]) -> u64 {
+    let template = std.text.from_utf8_slice(source) catch { _ => return 0 }
+    let flat = std.text.from_utf8_slice(entries) catch { _ => return 0 }
+    let .Some(result) = substitute(template,flat) else { return 0 }
+    emit_bytes(result,mut output)
+}
+
+test "theme fallback, ties and literal placeholders" {
+    assert theme_text("system",true,1.0).contains("name=vscode\n")
+    assert theme_text("system",false,1.0).contains("name=light\n")
+    assert theme_text("claude",false,1.5).contains("font_size=14\n")
+    assert point_size(9.0,0.5) == 4
+    let value = substitute("p=\u{24}{p}/\u{24}{k}","p=a=\u{24}{k}\u{0}k=é")
+    assert value == .Some("p=a=\u{24}{k}/é")
+    assert substitute("\u{24}{missing}","k=1").is_none()
+}

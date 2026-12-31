@@ -123,6 +123,115 @@ Você falou.
         }
         ++$n
     }
+    # Compare separate databases so writes on one side cannot hide failures on the other.
+    New-Item -Type Directory -Force "$root/crossing","$root/normal" | Out-Null
+    '{"status":"done","started_at":"2026-07-10T23:30:00","ended_at":"2026-07-11T00:40:00","client":"ÁREA","title":"Fim de dia"}' | Set-Content "$root/crossing/meta.json"
+    '{"status":"done","started_at":"2026-07-11T09:17:01","ended_at":"2026-07-11T10:29:00","client":"Pessoa","meeting_title":"Pauta"}' | Set-Content "$root/normal/meta.json"
+    $ledgerCases=@(
+        @('backup'),
+        @('add','--client','  João   Ágil ','--date','2026-07-09','--start','09:10','--end','10:45','--project','OS nº 012','--extra','--desc','A&B <meet>'),
+        @('add','--client','João Ágil','--date','2026-07-09','--start','11:15','--end','12:30','--compensar','--json'),
+        @('suggest','--client','João Ágil','--date','2026-07-09','--start','13:10','--end','14:00','--key','a1'),
+        @('suggest','--client','João Ágil','--date','2026-07-09','--start','13:15','--end','14:15','--key','a1','--desc','Nova'),
+        @('suggest','--client','x'),
+        @('add','--extra','--compensar'),
+        @('add','--client','x','--start','23:59','--end','00:01'),
+        @('add','--client','x','--date','2026-02-29','--json'),
+        @('add','--client'),
+        @('sync'),
+        @('sync'),
+        @('backup'),
+        @('list','--month','2026-07'),
+        @('list','--month','2026-07','--suggested'),
+        @('list','--month','2026-07','--unposted')
+    )
+    $profiles=@("$dir/cpp.db","$dir/blood.db")
+    foreach($op in $ledgerCases){
+        $pair=foreach($k in 0,1){
+            "[output]`nrecordings_dir = '$root'`n[timesheet]`nenabled = true`ndb_path = '$($profiles[$k])'" | Set-Content "$dir/config.toml"
+            Invoke-CliCheck @($ref,$test)[$k] (@('timesheet')+$op)
+        }
+        $a,$b=$pair
+        if($a.code -ne $b.code -or $a.out -cne $b.out -or $a.err -cne $b.err){
+            Write-Warning "Diferença em timesheet $op  C++ $a  Blood $b"
+            ++$bad
+        }
+        ++$n
+    }
+    foreach($month in '2026-07','2026-07','2026-01'){
+        $hashes=@()
+        $pair=foreach($k in 0,1){
+            "[timesheet]`nenabled = true`ndb_path = '$($profiles[$k])'" | Set-Content "$dir/config.toml"
+            $dest="$dir/export-$k"
+            $result=Invoke-CliCheck @($ref,$test)[$k] @('timesheet','export','--month',$month,'--out',$dest)
+            if($month -eq '2026-07'){
+                if($result.code){throw "Erro ao exportar $result"}
+                $path=$result.out.Trim().Substring('exportado: '.Length)
+                $hashes+=(Get-FileHash -LiteralPath $path).Hash
+                $result.out=Split-Path -Leaf $path
+            }
+            $result
+        }
+        $a,$b=$pair
+        if($a.code -ne $b.code -or $a.out -cne $b.out -or $a.err -cne $b.err -or $hashes[0] -ne $hashes[1]){
+            Write-Warning "Exportação divergente $month  $a  $b  $hashes"
+            ++$bad
+        }
+        ++$n
+    }
+    # Exercise the stored workbook and a compressed variant with shared strings.
+    $stored="$dir/export-0/Apontamento_2026-07.xlsx"
+    $compressed="$dir/marco.xlsx"
+    $src=[IO.Compression.ZipFile]::OpenRead($stored)
+    $dst=[IO.Compression.ZipFile]::Open($compressed,'Create')
+    try {
+        foreach($entry in $src.Entries){
+            $inputStream=[IO.StreamReader]::new($entry.Open())
+            try { $xml=$inputStream.ReadToEnd() } finally { $inputStream.Dispose() }
+            if($entry.FullName -eq 'xl/workbook.xml'){ $xml=$xml.Replace('2026-07','Março 26') }
+            if($entry.FullName -eq 'xl/worksheets/sheet1.xml'){
+                $xml=$xml.Replace('</sheetData>','<row r="4"><c r="A4"><v>17</v></c><c r="E4" t="s"><v>0</v></c></row></sheetData>')
+            }
+            $w=[IO.StreamWriter]::new($dst.CreateEntry($entry.FullName).Open())
+            try { $w.Write($xml) } finally { $w.Dispose() }
+        }
+        $w=[IO.StreamWriter]::new($dst.CreateEntry('xl/sharedStrings.xml').Open())
+        try { $w.Write('<sst><si><t>Feriado &amp; descanso</t></si></sst>') } finally { $w.Dispose() }
+    } finally { $src.Dispose(); $dst.Dispose() }
+    foreach($op in @(
+        @('import',$stored,'--dry-run'),
+        @('list','--month','2026-07'),
+        @('import',$stored),
+        @('import',$stored),
+        @('list','--month','2026-07'),
+        @('import',$compressed,'--dry-run'),
+        @('import',$compressed),
+        @('list','--month','2026-03'),
+        @('import',"$dir/ausente.xlsx"),
+        @('import')
+    )){
+        $pair=foreach($k in 0,1){
+            "[timesheet]`nenabled = true`ndb_path = '$dir/import-$k.db'" | Set-Content "$dir/config.toml"
+            Invoke-CliCheck @($ref,$test)[$k] (@('timesheet')+$op)
+        }
+        $a,$b=$pair
+        if($a.code -ne $b.code -or $a.out -cne $b.out -or $a.err -cne $b.err){
+            Write-Warning "Importação divergente $op  C++ $a  Blood $b"
+            ++$bad
+        }
+        ++$n
+    }
+    "[output]`nrecordings_dir = '$root'`n[whisper]`nhotwords = 'ScribaDev, SAP, ZXP01, ZXM01, Área Azul'" | Set-Content "$dir/config.toml"
+    '{"start":32,"text":"scríba dev e sap, tabela zê, zxp 01 e zx01, área azul!"}' | Add-Content "$root/2026/um/loopback.live.jsonl"
+    foreach($params in @(@('live','--pasta',"$root/2026/um"),@('live','--json','--pasta',"$root/2026/um"))){
+        $a=Invoke-CliCheck $ref $params
+        $b=Invoke-CliCheck $test $params
+        if($a.code -ne $b.code -or $a.out -cne $b.out -or $a.err -cne $b.err){
+            Write-Warning "Vocabulário divergente $params  C++ $a  Blood $b"
+            ++$bad
+        }
+        ++$n
+    }
     if($bad){throw "$bad diferenças em $n chamadas"}
     $before=Invoke-CliCheck $test @('search','--json')
     if(($before.out | ConvertFrom-Json).Count -ne 2){throw 'Contagem inesperada'}

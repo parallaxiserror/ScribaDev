@@ -2,7 +2,7 @@ namespace scriba_cli
 
 struct Output { text: str, code: i32 = 0 }
 
-fn dispatch(args: Vec<str>) -> Option<Output> needs { Sql, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Clock } {
+fn dispatch(args: Vec<str>) -> Option<Output> needs { Platform, Sql, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Clock } {
     if args.is_empty() { return .None }
     let cmd = args[0].clone()
     if cmd == "--version" && args.len() == 1 {

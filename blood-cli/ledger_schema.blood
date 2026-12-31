@@ -1,0 +1,90 @@
+namespace scriba_cli
+
+fn ledger_v1(db: u64) needs { Sql } fails { DbError } {
+    exec(db,"CREATE TABLE clients ( id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL )")?
+    exec(db,"CREATE TABLE client_aliases ( id INTEGER PRIMARY KEY, client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE, alias TEXT NOT NULL UNIQUE COLLATE NOCASE )")?
+    exec(db,"CREATE INDEX ix_alias_client ON client_aliases(client_id)")?
+    exec(db,"CREATE TABLE projects ( id INTEGER PRIMARY KEY, client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE, code TEXT NOT NULL, label TEXT NOT NULL DEFAULT '', active INTEGER NOT NULL DEFAULT 1, UNIQUE (client_id, code) )")?
+    exec(db,"CREATE TABLE entries ( id INTEGER PRIMARY KEY, work_date TEXT NOT NULL, start_time TEXT NOT NULL, end_time TEXT NOT NULL, minutes INTEGER NOT NULL, client_id INTEGER REFERENCES clients(id) ON DELETE SET NULL, client_text TEXT NOT NULL DEFAULT '', project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL, project_text TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '', overtime INTEGER NOT NULL DEFAULT 0, location TEXT NOT NULL DEFAULT '', posted INTEGER NOT NULL DEFAULT 0, posted_at TEXT, status TEXT NOT NULL DEFAULT 'confirmed', origin TEXT NOT NULL DEFAULT 'manual', meeting_folder TEXT, meeting_started_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL )")?
+    exec(db,"CREATE INDEX ix_entries_date ON entries(work_date)")?
+    exec(db,"CREATE INDEX ix_entries_status ON entries(status)")?
+    exec(db,"CREATE INDEX ix_entries_posted ON entries(posted)")?
+    exec(db,"CREATE UNIQUE INDEX ux_entries_meeting ON entries(meeting_started_at) WHERE meeting_started_at IS NOT NULL")?
+    exec(db,"CREATE TABLE day_notes ( work_date TEXT PRIMARY KEY, note TEXT NOT NULL )")?
+}
+
+fn decompose_key(mut key: str, c: std.text.Char) {
+    if std.text.combining_class(c) != 0 { return }
+    if std.text.decompose(c) is .Some(d) {
+        match d {
+            .Single(a) => decompose_key(mut key,a)
+            .Pair(a,b) => {
+                decompose_key(mut key,a)
+                decompose_key(mut key,b)
+            }
+        }
+    } else { std.text.push_char(mut key,std.text.fold_char(c)) }
+}
+
+fn client_key(s: str) -> str {
+    let key = ""
+    for c in simple(s).chars() { decompose_key(mut key,c) }
+    key
+}
+
+fn execute_row(db: u64, sql: str, params: Vec<str>) needs { Sql } fails { DbError } {
+    let s = prepare(db,sql)?
+    defer { let _ = Sql.finalize(s) }
+    save_row(s,params)?
+}
+
+fn migrate_aliases(db: u64) needs { Sql, std.Unsafe } fails { DbError } {
+    exec(db,"ALTER TABLE client_aliases ADD COLUMN alias_norm TEXT NOT NULL DEFAULT ''")?
+    let aliases = prepare(db,"SELECT id,alias FROM client_aliases")?
+    defer { let _ = Sql.finalize(aliases) }
+    let write = prepare(db,"UPDATE client_aliases SET alias_norm=? WHERE id=?")?
+    defer { let _ = Sql.finalize(write) }
+    while next(aliases)? {
+        save_row(write,[client_key(column(aliases,1)?),column(aliases,0)?])?
+    }
+    exec(db,"CREATE INDEX ix_alias_norm ON client_aliases(alias_norm)")?
+}
+
+// The caller owns the connection. Closing it rolls back any incomplete migration.
+fn ledger_init(db: u64) needs { Sql, std.Unsafe } fails { DbError } {
+    exec(db,"PRAGMA foreign_keys=ON")?
+    let version = db_version(db)?
+    if version > 4 { fail .Query }
+    exec(db,"PRAGMA journal_mode=WAL")?
+    if version == 4 { return }
+    exec(db,"BEGIN IMMEDIATE")?
+    let current = db_version(db)?
+    if current < 0 || current > 4 { fail .Query }
+    if current == 0 { ledger_v1(db)? }
+    if current < 2 { migrate_aliases(db)? }
+    if current < 3 {
+        exec(db,"ALTER TABLE entries ADD COLUMN source_key TEXT; CREATE UNIQUE INDEX ux_entries_source ON entries(source_key) WHERE source_key IS NOT NULL")?
+    }
+    if current < 4 {
+        exec(db,"ALTER TABLE entries ADD COLUMN comp_time INTEGER NOT NULL DEFAULT 0; PRAGMA user_version=4")?
+    }
+    exec(db,"COMMIT")?
+}
+
+test "ledger migration from version one with an accented alias" {
+    provide { Sql, std.Unsafe } {
+        let db = database(":memory:",6) catch { _ => 0 }
+        assert db != 0
+        defer { let _ = Sql.close(db) }
+        assert (try ledger_v1(db)).is_ok()
+        assert (try exec(db,"INSERT INTO clients VALUES(1,'Área',1,''); INSERT INTO client_aliases VALUES(1,1,'  AÇÃO   Ágil '); PRAGMA user_version=1")).is_ok()
+        assert (try ledger_init(db)).is_ok()
+        assert (try ledger_init(db)).is_ok()
+        assert (db_version(db) catch { _ => 0 }) == 4
+        let s = prepare(db,"SELECT alias_norm FROM client_aliases") catch { _ => 0 }
+        assert s != 0
+        defer { let _ = Sql.finalize(s) }
+        assert (next(s) catch { _ => false })
+        assert (column(s,0) catch { _ => "" }) == "acao agil"
+    }
+}

@@ -159,9 +159,10 @@ fn live_command(args: Vec<str>) -> Option<Output> needs { std.sys.Fs, std.sys.Cl
     let dir = profile()
     let cfg = config(dir) catch { _ => return .None }
     let live = false
+    let terms = ""
     if cfg.get_table("whisper") is .Some(table) {
         live = table.get_bool("live") ?? false
-        if (table.get_bool("vocab_fix") ?? true) && !(table.get_str("hotwords") ?? "").trim().is_empty() { return .None }
+        if (table.get_bool("vocab_fix") ?? true) { terms = table.get_str("hotwords") ?? "" }
     }
     if q.folder.is_empty() {
         let root = recordings(dir,cfg) catch { _ => return .None }
@@ -188,6 +189,13 @@ fn live_command(args: Vec<str>) -> Option<Output> needs { std.sys.Fs, std.sys.Cl
     let rows = Vec.new<LiveRow>()
     live_rows(mut rows,read_or_empty(mic),"Você")
     live_rows(mut rows,read_or_empty(loopback),"Outros")
+    if !terms.trim().is_empty() {
+        let vocab = vocabulary(terms)
+        for i in 0..rows.len() {
+            let corrected = fix_text(vocab,rows[i].text)
+            rows[i].text = corrected
+        }
+    }
     rows.sort_by(|a,b| if a.start < b.start { .Less } else if a.start > b.start { .Greater } else { .Equal })
     .Some(live_output(q,rows,read_or_empty(std.path.join(folder,"meta.json"))))
 }

@@ -281,6 +281,27 @@ inline std::string stylesheet(const Tokens& tokens) {
     QMenu::item:disabled { color: ${faint}; }
     QMenu::separator { height: 1px; background: ${border}; margin: 4px 8px; }
     )QSS";
+#ifdef SCRIBA_BLOOD
+    std::string pairs;
+    for(const auto& [key,value]:tokens) {
+        pairs+=key;
+        pairs+='=';
+        pairs+=value;
+        pairs+='\0';
+    }
+    std::string result(source.size()+4096,'\0');
+    auto render=[&]{
+        return blood_checked(scriba_style(reinterpret_cast<const uint8_t*>(source.data()),source.size(),
+            reinterpret_cast<const uint8_t*>(pairs.data()),pairs.size(),
+            reinterpret_cast<uint8_t*>(result.data()),result.size()));
+    };
+    const auto size=render();
+    if(!size) throw std::logic_error("Invalid theme template");
+    if(size>result.size()) {
+        result.resize(size);
+        if(render()!=size) throw std::logic_error("Inconsistent stylesheet size");
+    } else result.resize(size);
+#else
     size_t begin = 0;
     std::string result;
     result.reserve(source.size());
@@ -293,6 +314,7 @@ inline std::string stylesheet(const Tokens& tokens) {
         result += tokens.at(source.substr(open+2, end-open-2));
         begin = end+1;
     }
+#endif
     return result;
 }
 

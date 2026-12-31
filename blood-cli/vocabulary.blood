@@ -1,0 +1,170 @@
+namespace scriba_cli
+
+struct Vocabulary {
+    exact: Map<str,str> = Map.new<str,str>()
+    codes: Map<str,Vec<str>> = Map.new<str,Vec<str>>()
+}
+
+struct Word { start: u64, end: u64, key: str }
+
+fn word_key(text: str) -> str {
+    let out = ""
+    for c in client_key(text).chars() {
+        if (c >= 97 && c <= 122) || (c >= 48 && c <= 57) { std.text.push_char(mut out,c) }
+    }
+    out
+}
+
+fn code_key(key: str) -> str {
+    let digits = ""
+    for c in key.chars() {
+        if c >= 48 && c <= 57 { std.text.push_char(mut digits,c) }
+    }
+    if digits.is_empty() { return "" }
+    "${key[0..1]}$digits"
+}
+
+fn vocabulary(terms: str) -> Vocabulary {
+    let vocab = Vocabulary {}
+    let separators = terms.contains(",") || terms.contains(";") || terms.contains("\n")
+    let items = if separators { terms.replace(";",",").replace("\n",",").split(",") } else { terms.split_whitespace() }
+    for term in items {
+        let key = word_key(term)
+        if key.len() < 2 || vocab.exact.contains(key) { continue }
+        vocab.exact.insert(key.clone(),term.trim())
+        let code = code_key(key)
+        if !code.is_empty() {
+            let group = vocab.codes.get_cloned(code) ?? []
+            group.push(key.clone())
+            vocab.codes.insert(code,group)
+        }
+    }
+    vocab
+}
+
+fn near_code(a: str, b: str) -> bool {
+    if a.len() > b.len()+1 || b.len() > a.len()+1 { return false }
+    let i: u64 = 0
+    let j: u64 = 0
+    let changed = false
+    while i < a.len() && j < b.len() {
+        if a.byte(i) == b.byte(j) {
+            i += 1
+            j += 1
+            continue
+        }
+        if changed { return false }
+        changed = true
+        if a.len() >= b.len() { i += 1 }
+        if b.len() >= a.len() { j += 1 }
+    }
+    !changed || (i == a.len() && j == b.len())
+}
+
+fn technical(text: str) -> bool {
+    for c in text.chars() {
+        if std.text.lower_char(c) != c || c == 95 || (c >= 48 && c <= 57) { return true }
+    }
+    false
+}
+
+fn tokenize(text: str) -> Vec<Word> {
+    let words = Vec.new<Word>()
+    let at: u64 = 0
+    let start: u64 = 0
+    let active = false
+    for c in text.chars() {
+        if std.text.is_alphanumeric(c) || c == 95 {
+            if !active { start = at
+                active = true
+            }
+        } else if active {
+            words.push(Word { start, end: at, key: word_key(text[start..at]) })
+            active = false
+        }
+        at += if c < 128 { 1 } else if c < 2048 { 2 } else if c < 65536 { 3 } else { 4 }
+    }
+    if active { words.push(Word { start, end: at, key: word_key(text[start..at]) }) }
+    words
+}
+
+fn sap_names(text: str) -> str {
+    let types: Vec<str> = ["tabela","tabelas","programa","programas","tela","telas","transação","transações",
+        "campo","campos","classe","classes","função","funções","módulo","módulos","report","reports",
+        "relatório","relatórios","objeto","objetos","include","includes","estrutura","estruturas","bapi","bapis","badi","badis"]
+    let words = tokenize(text)
+    let cursor: u64 = 0
+    let out = ""
+    for i in 0..words.len() {
+        let start = words[i].start
+        let end = words[i].end
+        let word = text[start..end].clone()
+        if end < text.len() && text.byte(end) == 45 { continue }
+        let lower = std.text.lower(word)
+        if i > 0 && (lower == "z" || lower == "zê" || lower == "zé" || lower == "zeta") {
+            let prev = words[i-1].end
+            let before = std.text.lower(text[words[i-1].start..prev].clone())
+            if text[prev..start].clone().trim().is_empty() && types.contains(before) {
+                out.push(text[cursor..prev])
+                out.push(" Z")
+                cursor = end
+                continue
+            }
+        }
+        if word == "z" && (start == 0 || text.byte(start-1) != 45) {
+            out.push(text[cursor..start])
+            out.push("Z")
+            cursor = end
+        }
+    }
+    out.push(text[cursor..text.len()])
+    out
+}
+
+fn fix_text(vocab: Vocabulary, input: str) -> str {
+    if vocab.exact.is_empty() { return input.clone() }
+    let text = if vocab.exact.contains("sap") || vocab.exact.contains("abap") { sap_names(input) } else { input.clone() }
+    let words = tokenize(text)
+    let out = ""
+    let cursor: u64 = 0
+    let i: u64 = 0
+    while i < words.len() {
+        let joined = ""
+        let best = ""
+        let last = i
+        for j in i..std.num.min(i+3,words.len()) {
+            if j > i && !text[words[j-1].end..words[j].start].clone().trim().is_empty() { break }
+            joined.push(words[j].key)
+            let term = vocab.exact.get_cloned(joined) ?? ""
+            if term.is_empty() && best.is_empty() && (i == j || !vocab.exact.contains(words[j].key)) {
+                if vocab.codes.get_cloned(code_key(joined)) is .Some(options) {
+                    for key in options {
+                        if !near_code(joined,key) { continue }
+                        if !term.is_empty() { term = ""
+                            break
+                        }
+                        term = vocab.exact.get_cloned(key) ?? ""
+                    }
+                }
+            }
+            if !term.is_empty() { best = term.clone()
+                last = j
+            }
+        }
+        if !best.is_empty() && (last != i || technical(best)) {
+            out.push(text[cursor..words[i].start])
+            out.push(best)
+            cursor = words[last].end
+        }
+        i = last+1
+    }
+    out.push(text[cursor..text.len()])
+    out
+}
+
+test "live vocabulary, SAP spelling, exact joins and ambiguous digits" {
+    let v = vocabulary("ScribaDev, SAP, ABAP; ZXP01, ZXM01, Área Azul")
+    assert fix_text(v,"scríba dev, tabela zê, sap e área azul!") == "ScribaDev, tabela Z, SAP e Área Azul!"
+    assert fix_text(v,"zxp 01 e zx01") == "ZXP01 e zx01"
+    assert fix_text(v,"z-a, z e zeta") == "z-a, Z e zeta"
+}

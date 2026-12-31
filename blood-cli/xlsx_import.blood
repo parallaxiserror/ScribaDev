@@ -1,0 +1,127 @@
+namespace scriba_cli
+
+struct ImportState {
+    known: Set<str> = Set.new<str>()
+    customers: Map<str,Customer> = Map.new<str,Customer>()
+    imported: u64 = 0
+    duplicates: u64 = 0
+    special: u64 = 0
+    ignored: u64 = 0
+    adjusted: u64 = 0
+}
+
+fn entry_key(date: str, a: str, b: str, name: str) -> str {
+    "$date$a$b${client_key(name)}"
+}
+
+fn prior_entries(db: u64, mut state: ImportState) needs { Sql, std.Unsafe } fails { DbError } {
+    let s = prepare(db,"SELECT work_date,start_time,end_time,COALESCE(c.name,e.client_text) FROM entries e LEFT JOIN clients c ON e.client_id=c.id WHERE status<>'discarded'")?
+    defer { let _ = Sql.finalize(s) }
+    while next(s)? {
+        let _ = state.known.insert(entry_key(column(s,0)?,column(s,1)?,column(s,2)?,column(s,3)?))
+    }
+}
+
+fn import_rows(db: u64, mut state: ImportState, month: str, epoch: i64, rows: Vec<Vec<str>>, dry: bool)
+    needs { Sql, std.Unsafe, std.sys.Clock } fails { DbError } {
+    let date = ""
+    let insert = prepare(db,"INSERT INTO entries(work_date,start_time,end_time,minutes,client_id,client_text,project_id,project_text,description,overtime,comp_time,location,posted,origin,created_at,updated_at) VALUES(?,?,?,?,NULLIF(?,''),?,NULLIF(?,''),?,?,?,?,?,?,'import',?,?)")?
+    defer { let _ = Sql.finalize(insert) }
+    for r in rows {
+        if r[0] == "Data" || r[4] == "Cliente" { continue }
+        if !r[0].is_empty() {
+            let parsed = sheet_day(r[0],epoch)
+            let day = if parsed.len() == 10 { parsed[8..10].clone() } else {
+                let prefix = r[0].replace("/","-").split("-")
+                two(std.num.parse_i64(prefix[0]) catch { _ => 0 })
+            }
+            date = "$month-$day"
+            if !parsed.is_empty() && parsed != date { state.adjusted += 1 }
+            if (try std.time.parse_date(date)).is_err() {
+                state.ignored += 1
+                date = ""
+                continue
+            }
+        }
+        let start = sheet_time(r[1])
+        let end = sheet_time(r[2])
+        if r[4].is_empty() && r[6].is_empty() && start.is_empty() && end.is_empty() { continue }
+        if !date.is_empty() && !r[0].is_empty() && !r[4].is_empty() && r[1].is_empty() && r[2].is_empty() {
+            state.special += 1
+            if !dry {
+                let mark = if r[6].is_empty() { r[4].clone() } else { "${r[4]} - ${r[6]}" }
+                execute_row(db,"INSERT OR REPLACE INTO day_notes(work_date,note) VALUES(?,?)",[date.clone(),mark])?
+            }
+            continue
+        }
+        if date.is_empty() || start.is_empty() || end.is_empty() || start >= end {
+            state.ignored += 1
+            continue
+        }
+        let customer = client_key(r[4])
+        if !state.customers.contains(customer) {
+            state.customers.insert(customer.clone(),resolve_client(db,r[4])?)
+        }
+        let client = state.customers.get(customer) catch { _ => fail .Query }
+        let name = if client.id.is_empty() { r[4].clone() } else { client.name.clone() }
+        if !state.known.insert(entry_key(date,start,end,name)) {
+            state.duplicates += 1
+            continue
+        }
+        state.imported += 1
+        if dry { continue }
+        let project = project_id(db,client.id,project_code(r[5]))?
+        let minutes = time_min(end)-time_min(start)
+        let paid = client_key(r[7])
+        let comp = paid.contains("compens")
+        let now = local_now()?
+        save_row(insert,[date.clone(),start,end,"$minutes",client.id.clone(),
+            if client.id.is_empty() { name } else { "" },project.clone(),
+            if project.is_empty() { r[5].clone() } else { "" },r[6].clone(),
+            if !comp && paid.contains("extra") { "1" } else { "0" },
+            if comp { "1" } else { "0" },r[8].clone(),
+            if client_key(r[9]) == "sim" { "1" } else { "0" },now.clone(),now.clone()])?
+    }
+}
+
+fn open_archive(file: str, opts: zip.Options) -> zip.Archive needs { std.sys.Fs } fails { DbError } {
+    let bytes = std.sys.Fs.read_regular_bounded(file,opts.max_archive_bytes) catch { _ => fail .Query }
+    zip.Archive.from_bytes_with(bytes.view_of(),opts) catch { _ => fail .Query }
+}
+
+fn import_hours(db: u64, file: str, dry: bool, json: bool) -> Output needs { Sql, std.Unsafe, std.sys.Fs, std.sys.Clock } fails { DbError } {
+    if !exists(file) || valid_dir(file) { return Output { text: "erro: planilha não encontrada: $file\n", code: 2 } }
+    let opts = zip.Options { max_inflated_bytes: 268435456 }
+    let archive = open_archive(file,opts)?
+    let book = Book {}
+    let _ = read_part(mut book,archive,"xl/_rels/workbook.xml.rels",.Links,opts)?
+    let _ = read_part(mut book,archive,"xl/workbook.xml",.Workbook,opts)?
+    if book.sheets.is_empty() { return hour_error("Arquivo sem abas de apontamentos.",json) }
+    if archive.find("xl/sharedStrings.xml").is_some() {
+        let _ = read_part(mut book,archive,"xl/sharedStrings.xml",.Strings,opts)?
+    }
+    let names = book.sheets.keys()
+    names.sort()
+    let state = ImportState {}
+    let skipped = Vec.new<str>()
+    let report = if dry { "$file - DRY-RUN (nada gravado)\n" } else { "$file - importado\n" }
+    exec(db,if dry { "BEGIN" } else { "BEGIN IMMEDIATE" })?
+    prior_entries(db,mut state)?
+    for title in names {
+        let path = book.sheets.get(title) catch { _ => fail .Query }
+        let rows = read_part(mut book,archive,path,.Rows,opts)?
+        let month = sheet_month(title,rows,book.epoch)
+        if month.is_empty() {
+            skipped.push(title.clone())
+            continue
+        }
+        let before = state.imported
+        import_rows(db,mut state,month,book.epoch,rows,dry)?
+        report.push("  $month  ${state.imported-before} apontamento(s)  (aba '$title')\n")
+    }
+    exec(db,if dry { "ROLLBACK" } else { "COMMIT" })?
+    report.push("total: ${state.imported} importado(s), ${state.duplicates} já existia(m), ${state.special} dia(s) especial(is), ${state.ignored} linha(s) ignorada(s)\n")
+    if state.adjusted != 0 { report.push("datas com mês/ano divergente da aba: ${state.adjusted}\n") }
+    if !skipped.is_empty() { report.push("abas puladas (não são mês): ${std.text.join(skipped,", ")}\n") }
+    Output { text: report }
+}

@@ -1,0 +1,108 @@
+namespace scriba
+
+@derive(std.Json)
+struct Caption { start_ms: u64, end_ms: u64, text: str }
+
+@derive(std.Json)
+struct Track { duration: f64, language: str = "", segments: Vec<Caption> = [] }
+
+enum AudioError { Open, Header, Read, Infer }
+
+fn pcm_block(fd: std.os.Fd, offset: u64, frames: u64, rate: u64, channels: u64) -> Vec<f32> needs { std.sys.Fs } fails { AudioError } {
+    let stride = channels*2
+    let out = Vec.filled<f32>(frames*16000/rate,0.0)
+    let at: u64 = 0
+    while at < frames {
+        let count = std.num.min(rate,frames-at)
+        let block = std.sys.Fs.read_exact_at(fd,44+(offset+at)*stride,count*stride) catch { _ => fail .Read }
+        let start = at*16000/rate
+        let end = start + count*16000/rate
+        if !resample_pcm(block,rate,channels,mut out[start..end]) { fail .Read }
+        at += count
+    }
+    out
+}
+
+fn transcribe_track(model: phonema.WhisperModel, path: str, opts: phonema.TranscribeOptions) -> Track
+    needs { std.os.Libc, std.sys.Fs, std.tasks.Tasks } fails { AudioError } {
+    let fd = std.os.open(path,std.os.O_RDONLY,0) catch { _ => fail .Open }
+    defer { std.os.close(move fd) catch { _ => () } }
+    let header = std.sys.Fs.read_exact_at(fd,0,44) catch { _ => fail .Header }
+    if !wave_format(header) { fail .Header }
+    let rate = le32(header,24)
+    let channels = le16(header,22)
+    let size = fd.lseek(0,std.os.SEEK_END) catch { _ => fail .Read }
+    if rate < 8000 || rate > 384000 || channels > 32 || size <= 44 ||
+        (size-44) % (channels*2) != 0 || wave_stale(header,size-44) { fail .Header }
+    let frames = (size-44)/(channels*2)
+    let output = Track { duration: frames.to_f64()/rate.to_f64() }
+    let pos: u64 = 0
+    while pos < frames {
+        let count = std.num.min(300*rate,frames-pos)
+        let samples = pcm_block(fd,pos,count,rate,channels)?
+        let base = pos*1000/rate
+        pos += count
+        let audible = false
+        for s in samples {
+            if s > 0.0001 || s < -0.0001 { audible = true
+                break
+            }
+        }
+        if !audible { continue }
+        let result = phonema.transcribe_par(model,samples,opts) catch { _ => fail .Infer }
+        if output.language.is_empty() { output.language = result.detected_lang.clone() }
+        for part in result.segments {
+            let start = base + part.start_ms
+            let end = std.num.min(pos*1000/rate,base + part.end_ms)
+            let text = part.text.trim()
+            if start < end && !text.is_empty() {
+                output.segments.push(Caption { start_ms: start, end_ms: end, text })
+            }
+        }
+    }
+    output
+}
+
+fn run(args: Vec<str>) -> i32 needs { std.os.Libc, std.sys.Fs, std.tasks.Tasks, std.sys.Env } {
+    if args.len() < 3 {
+        std.os.write_stderr("uso: scriba-asr MODELO.bin IDIOMA|auto ARQUIVO.wav [ARQUIVO.wav ...]\n")
+        return 2
+    }
+    let bytes = std.sys.Fs.read(args[0]) catch { _ => {
+        std.os.write_stderr("Falha ao ler o modelo Whisper.\n")
+        return 2
+    } }
+    let model = phonema.load_model(move bytes) catch { _ => {
+        std.os.write_stderr("Modelo Whisper incompatível ou incompleto.\n")
+        return 2
+    } }
+    let opts = phonema.TranscribeOptions.default()
+    opts.lang = args[1].clone()
+    opts.timestamps = true
+    opts.dynamic_audio_ctx = true
+    opts.initial_prompt = std.sys.Env.var_non_empty("SCRIBA_ASR_PROMPT") ?? ""
+    let tracks = Vec.new<Track>()
+    for i in 2..args.len() {
+        let track = transcribe_track(model,args[i],opts) catch { e => {
+            let reason = match e {
+                .Header => "WAV PCM16 inválido"
+                .Open => "arquivo de áudio indisponível"
+                .Read => "falha na leitura do áudio"
+                .Infer => "falha na inferência ou idioma inválido"
+            }
+            std.os.write_stderr("${args[i]}: $reason\n")
+            return 1
+        } }
+        tracks.push(move track)
+    }
+    let json = std.json.encode(tracks)
+    std.os.print("$json\n") catch { _ => return 1 }
+    0
+}
+
+pub fn main() {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks } {
+        let rc = run(std.os.args())
+        if rc != 0 { std.os.exit(rc.to_u8()) }
+    }
+}

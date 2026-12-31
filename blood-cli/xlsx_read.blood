@@ -1,0 +1,204 @@
+namespace scriba_cli
+
+struct Book {
+    targets: Map<str,str> = Map.new<str,str>()
+    sheets: Map<str,str> = Map.new<str,str>()
+    strings: Vec<str> = []
+    epoch: i64 = -25569
+}
+
+fn xml_attr(tok: xml.Token, raw: [u8], key: str) -> str {
+    let .Some(a) = tok.attr_qualified(raw,key) else { return "" }
+    a.value(raw)
+}
+
+enum Part { Links, Workbook, Strings, Rows }
+
+// No formula evaluation or relationship fetching. Only xl/worksheets parts
+// named in the package are considered. A malformed XML tree aborts import.
+fn read_part(mut book: Book, archive: zip.Archive, name: str, kind: Part, opts: zip.Options) -> Vec<Vec<str>> fails { DbError } {
+    let bytes = archive.bytes(name,opts) catch { _ => fail .Query }
+    let scan = xml.Scanner.with_options(xml.Options { max_buffer_bytes: 67108864 })
+    scan.try_push(bytes) catch { _ => fail .Query }
+    scan.finish()
+    let stack = Vec.new<str>()
+    let root = false
+    let rows = Vec.new<Vec<str>>()
+    let cells = Vec.new<str>()
+    let column_no: u64 = 10
+    let shared = false
+    let inside = false
+    let text = ""
+    let total: u64 = 0
+    loop {
+        let step = scan.next() catch { _ => fail .Query }
+        let .Token { token } = step else { break }
+        let buf = scan.buffer()
+        if token.kind is .Text || token.kind is .Cdata {
+            let fragment = token.content(buf)
+            if stack.is_empty() && !xml.decode(fragment).trim().is_empty() { fail .Query }
+            if inside {
+                if token.kind is .Text { text.push(xml.decode(fragment)) }
+                else { text.push(std.text.from_utf8_slice(fragment) catch { _ => fail .Query }) }
+            }
+            continue
+        }
+        if token.kind is .Comment || token.kind is .Pi || token.kind is .Declaration { continue }
+        let tag = std.text.from_utf8_slice(token.qualified(buf)) catch { _ => fail .Query }
+        if token.kind is .EndTag {
+            let last = stack.pop() catch { _ => fail .Query }
+            if last != tag { fail .Query }
+        } else {
+            if stack.is_empty() {
+                if root { fail .Query }
+                root = true
+            }
+            if stack.len() > 128 { fail .Query }
+            if token.kind is .StartTag { stack.push(tag.clone()) }
+            if kind is .Links && token.named(buf,"Relationship") {
+                let target = xml_attr(token,buf,"Target")
+                let id = xml_attr(token,buf,"Id")
+                if xml_attr(token,buf,"TargetMode") != "External" {
+                    let path = if target.starts_with("/") { target[1..target.len()].clone() } else { "xl/$target" }
+                    let part = std.path.normalize_in(.Posix,path)
+                    if part.starts_with("xl/worksheets/") { book.targets.insert(id,part) }
+                }
+            } else if kind is .Workbook {
+                if token.named(buf,"workbookPr") {
+                    let flag = xml_attr(token,buf,"date1904")
+                    if flag == "1" || flag == "true" { book.epoch = -24107 }
+                } else if token.named(buf,"sheet") {
+                    let id = xml_attr(token,buf,"r:id")
+                    if book.targets.get_cloned(id) is .Some(path) {
+                        book.sheets.insert(xml_attr(token,buf,"name"),path)
+                    }
+                }
+            } else if kind is .Strings {
+                if token.named(buf,"si") { text = "" }
+                if token.named(buf,"t") { inside = true }
+            } else if kind is .Rows {
+                if token.named(buf,"row") { cells = Vec.filled<str>(10,"") }
+                if token.named(buf,"c") {
+                    let address = xml_attr(token,buf,"r")
+                    column_no = 10
+                    if cells.len() == 10 && address.len() >= 2 && std.text.is_ascii_digit(address.byte(1)) {
+                        let x = address.byte(0)
+                        if x >= 65 && x <= 74 { column_no = x.to_u64()-65 }
+                    }
+                    shared = xml_attr(token,buf,"t") == "s"
+                    text = ""
+                }
+                if token.named(buf,"t") || token.named(buf,"v") { inside = true }
+            }
+            if token.kind is .StartTag { continue }
+        }
+        if token.named(buf,"t") || token.named(buf,"v") { inside = false }
+        if kind is .Strings && token.named(buf,"si") {
+            book.strings.push(text.clone())
+        } else if kind is .Rows {
+            if token.named(buf,"c") && column_no < 10 && cells.len() == 10 {
+                if shared {
+                    let index = std.num.parse_u64(text) catch { _ => fail .Query }
+                    if index >= book.strings.len() { fail .Query }
+                    text = book.strings[index].clone()
+                }
+                total += text.len()
+                if total > 268435456 { fail .Query }
+                cells[column_no] = simple(text)
+                column_no = 10
+            } else if token.named(buf,"row") {
+                if rows.len() >= 200000 || cells.len() != 10 { fail .Query }
+                rows.push(cells.clone())
+                cells.clear()
+            }
+        }
+    }
+    if !root || !stack.is_empty() { fail .Query }
+    rows
+}
+
+fn sheet_day(s: str, epoch: i64) -> str {
+    let serial = std.num.parse_f64(s) catch { _ => 0.0 }
+    if serial > 31.0 && serial < 2958466.0 {
+        return std.time.format_date(std.time.civil_from_days(epoch+serial.to_i64()))
+    }
+    if s.len() < 10 || !s.is_char_boundary(10) { return "" }
+    let iso = s[0..10].clone()
+    if (try std.time.parse_date(iso)).is_ok() { return iso }
+    if s.len() == 10 && s.byte(2) == 47 && s.byte(5) == 47 {
+        let date = "${s[6..10]}-${s[3..5]}-${s[0..2]}"
+        if (try std.time.parse_date(date)).is_ok() { return date }
+    }
+    ""
+}
+
+fn sheet_time(s: str) -> str {
+    let v = std.num.parse_f64(s) catch { _ => -1.0 }
+    if v >= 0.0 && v < 2958466.0 {
+        let secs = ((v - v.floor())*86400.0+0.5).to_i64() % 86400
+        return minute_text((secs/60).to_i32())
+    }
+    let parts = s.split(":")
+    if parts.len() < 2 || parts.len() > 3 { return "" }
+    if parts.len() == 3 {
+        let n = std.num.parse_u64(parts[2]) catch { _ => return "" }
+        if n > 59 || parts[2].len() != 2 { return "" }
+    }
+    let h = if parts[0].len() == 1 { "0${parts[0]}" } else { parts[0].clone() }
+    let t = "$h:${parts[1]}"
+    if time_min(t) < 0 { return "" }
+    t
+}
+
+fn sheet_month(title: str, rows: Vec<Vec<str>>, epoch: i64) -> str {
+    if title.len() == 7 && (try std.time.parse_date("$title-01")).is_ok() { return title.clone() }
+    let name = client_key(title)
+    let number: i64 = 0
+    let months = ["jan","fev","mar","abr","mai","jun","jul","ago","set","out","nov","dez"]
+    for i in 0..12 {
+        if name.contains(months[i]) { number = i.to_i64()+1
+            break
+        }
+    }
+    if number == 0 && name != "apontamentos" { return "" }
+    let year = ""
+    let i: u64 = 0
+    while i < name.len() {
+        if !std.text.is_ascii_digit(name.byte(i)) { i += 1
+            continue
+        }
+        let begin = i
+        while i < name.len() && i-begin < 4 && std.text.is_ascii_digit(name.byte(i)) { i += 1 }
+        if i-begin >= 2 {
+            year = if i-begin == 4 { name[begin..i].clone() } else { "20${name[begin..begin+2]}" }
+            break
+        }
+    }
+    if year.is_empty() {
+        let votes = Map.new<str,i64>()
+        let best: i64 = 0
+        for row in rows {
+            let day = sheet_day(row[0],epoch)
+            if day.len() != 10 { continue }
+            let y = day[0..4].clone()
+            let n = (votes.get_cloned(y) ?? 0)+1
+            votes.insert(y.clone(),n)
+            if n > best {
+                best = n
+                year = y.clone()
+                if number == 0 { number = std.num.parse_i64(day[5..7]) catch { _ => 0 } }
+            }
+        }
+    }
+    if number == 0 || year.is_empty() { return "" }
+    "$year-${two(number)}"
+}
+
+test "serial dates, Portuguese month names and time" {
+    assert sheet_day("25569",-25569) == "1970-01-01"
+    assert sheet_day("24107",-24107) == "1970-01-01"
+    assert sheet_day("29/02/2024",-25569) == "2024-02-29"
+    assert sheet_time("0.75") == "18:00"
+    assert sheet_time("9:03:00") == "09:03"
+    assert sheet_month("Março 26",[],-25569) == "2026-03"
+}

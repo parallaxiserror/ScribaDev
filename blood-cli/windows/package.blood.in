@@ -2,10 +2,14 @@ Package {
     name: "scriba_cli"
     version: "@app_version@"
     windows: Windows { icon: "scriba.ico", product: "ScribaDev", description: "ScribaDev CLI" }
-    deps: [Dep { name: "toml", source: .Blood }]
+    deps: [
+        Dep { name: "toml", source: .Blood },
+        Dep { name: "xml", source: .Blood },
+        Dep { name: "zip", source: .Blood }
+    ]
     ffi: Ffi {
         symbols: ["sqlite3_*","GetModuleFileNameW","LoadLibraryExW","GetProcAddress","GetCommandLineW",
-            "CommandLineToArgvW","LocalFree","@indirect","fflush"]
+            "CommandLineToArgvW","LocalFree","SHGetFolderPathW","@indirect","fflush"]
         windows: Link { libs: ["winsqlite3","kernel32","shell32"] }
     }
 }

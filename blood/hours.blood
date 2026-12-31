@@ -1,6 +1,5 @@
 namespace scriba
 
-@export("scriba_round_minutes")
 pub fn round_minutes(minutes: i32, step: i64, direction: i32) -> i32 {
     if step <= 0 { return minutes }
     let rest = minutes.to_i64() % step
@@ -12,7 +11,6 @@ pub fn round_minutes(minutes: i32, step: i64, direction: i32) -> i32 {
     down.to_i32()
 }
 
-@export("scriba_suggest")
 pub fn suggest(start: i32, end: i32, crossed: bool, elapsed: f64,
     recorded: f64, minimum: f64, step: i64, mut finish: i32) -> i32 {
     finish = -1

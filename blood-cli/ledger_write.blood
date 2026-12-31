@@ -1,0 +1,175 @@
+namespace scriba_cli
+
+struct Customer { id: str = "", name: str }
+
+fn resolve_client(db: u64, name: str) -> Customer needs { Sql, std.Unsafe } fails { DbError } {
+    let key = client_key(name)
+    let unknown = Customer { name: name.clone() }
+    if key.is_empty() { return unknown }
+    let clients = prepare(db,"SELECT id,name FROM clients WHERE active<>0 ORDER BY active DESC,id")?
+    defer { let _ = Sql.finalize(clients) }
+    while next(clients)? {
+        let label = column(clients,1)?
+        if client_key(label) == key { return Customer { id: column(clients,0)?, name: label } }
+    }
+    let alias = prepare(db,"SELECT c.id,c.name FROM clients c JOIN client_aliases a ON a.client_id=c.id WHERE c.active=1 AND a.alias_norm=? ORDER BY a.id LIMIT 1")?
+    defer { let _ = Sql.finalize(alias) }
+    bind(alias,1,key)?
+    if !next(alias)? { return unknown }
+    Customer { id: column(alias,0)?, name: column(alias,1)? }
+}
+
+fn project_code(raw: str) -> str {
+    let code = raw.trim()
+    let lower = std.text.lower(code)
+    let n: u64 = 0
+    if lower.starts_with("gap") { n = 3 }
+    else if lower.starts_with("os") || lower.starts_with("oc") { n = 2 }
+    else { return code }
+    let tail = lower[n..lower.len()].clone().trim()
+    let offset: u64 = 0
+    while offset < tail.len() {
+        let c = tail.byte(offset)
+        if c == 45 || c == 58 || c == 35 || c == 46 || c == 110 { offset += 1 }
+        else if c == 194 && offset+1 < tail.len() && (tail.byte(offset+1) == 186 || tail.byte(offset+1) == 176) { offset += 2 }
+        else { break }
+    }
+    let digits = tail[offset..tail.len()].clone().trim()
+    if digits.is_empty() { return code }
+    for i in 0..digits.len() { if !std.text.is_ascii_digit(digits.byte(i)) { return code } }
+    digits.clone()
+}
+
+fn project_id(db: u64, client: str, code: str) -> str needs { Sql, std.Unsafe } fails { DbError } {
+    if client.is_empty() || code.is_empty() { return "" }
+    let s = prepare(db,"SELECT id,code FROM projects WHERE client_id=?")?
+    defer { let _ = Sql.finalize(s) }
+    bind(s,1,client)?
+    while next(s)? {
+        if project_code(column(s,1)?) == code { return column(s,0)? }
+    }
+    ""
+}
+
+fn recent_project(db: u64, client: Customer) -> str needs { Sql, std.Unsafe } fails { DbError } {
+    let s = prepare(db,"SELECT COALESCE(p.code,e.project_text) FROM entries e LEFT JOIN projects p ON p.id=e.project_id WHERE e.status='confirmed' AND (e.client_id=NULLIF(?,'') OR (e.client_id IS NULL AND e.client_text=? COLLATE NOCASE)) AND COALESCE(p.code,e.project_text)<>'' ORDER BY work_date DESC,start_time DESC LIMIT 1")?
+    defer { let _ = Sql.finalize(s) }
+    bind(s,1,client.id)?
+    bind(s,2,client.name)?
+    if !next(s)? { return "" }
+    column(s,0)?
+}
+
+fn time_min(s: str) -> i64 {
+    if s.len() != 5 || s.byte(2) != 58 { return -1 }
+    for i in 0..5 { if i != 2 && !std.text.is_ascii_digit(s.byte(i)) { return -1 } }
+    let hour = std.num.parse_i64(s[0..2]) catch { _ => return -1 }
+    let minute = std.num.parse_i64(s[3..5]) catch { _ => return -1 }
+    if hour > 23 || minute > 59 { return -1 }
+    hour*60 + minute
+}
+
+fn hour_option(args: Vec<str>, key: str, fallback: str) -> Option<str> {
+    for i in 2..args.len() {
+        if args[i].starts_with("$key=") { return .Some(args[i][key.len()+1..args[i].len()].clone()) }
+        if args[i] != key { continue }
+        if i+1 == args.len() || args[i+1].starts_with("--") { return .None }
+        return .Some(args[i+1].trim())
+    }
+    .Some(fallback.clone())
+}
+
+struct Proposal { id: i64 = 0, status: str = "" }
+
+fn existing(db: u64, key: str) -> Proposal needs { Sql, std.Unsafe } fails { DbError } {
+    if key.is_empty() { return Proposal {} }
+    let s = prepare(db,"SELECT id,status FROM entries WHERE source_key=?")?
+    defer { let _ = Sql.finalize(s) }
+    bind(s,1,key)?
+    if !next(s)? { return Proposal {} }
+    Proposal { id: Sql.integer(s,0), status: column(s,1)? }
+}
+
+fn save_hours(db: u64, args: Vec<str>) -> Output needs { Sql, std.Unsafe, std.sys.Clock } fails { DbError } {
+    let auto_entry = args[1] == "suggest"
+    let json = auto_entry || args.contains("--json")
+    let extra = args.contains("--extra")
+    let comp = args.contains("--compensar")
+    if extra && comp { return hour_error("Use --extra ou --compensar, apenas um.",json) }
+    if auto_entry && (extra || comp) { return hour_error("Use as opções de horas com timesheet add.",json) }
+    let now = local_now()?
+    let options = Vec.new<str>()
+    for opt in ["--date","--start","--end","--key","--origin","--client","--project","--desc"] {
+        let fallback = if opt == "--date" { now[0..10].clone() }
+            else if opt == "--origin" { if auto_entry { "claude" } else { "manual" } }
+            else { "" }
+        let .Some(arg) = hour_option(args,opt,fallback) else { return hour_error("valor ausente para $opt",json) }
+        options.push(arg)
+    }
+    let date = options[0].clone()
+    let start = options[1].clone()
+    let end = options[2].clone()
+    let key = if auto_entry { options[3].clone() } else { "" }
+    let origin = options[4].clone()
+    let name = simple(options[5])
+    let code = project_code(options[6])
+    if auto_entry && (key.is_empty() || origin.is_empty()) { return hour_error("sugestão sem chave ou origem",json) }
+    if name.is_empty() { return hour_error("informe --client",json) }
+    if date.len() != 10 || date.starts_with("0000") || (try std.time.parse_date(date)).is_err() {
+        return hour_error("data inválida (use AAAA-MM-DD)",json)
+    }
+    let a = time_min(start)
+    let b = time_min(end)
+    if a < 0 || b <= a { return hour_error("horário inválido (use HH:MM, fim após início)",json) }
+    let minutes = b-a
+    exec(db,"BEGIN IMMEDIATE")?
+    let client = resolve_client(db,name)?
+    let project = project_id(db,client.id,code)?
+    let old = existing(db,key)?
+    let id = old.id
+    let action = "skipped"
+    let params: Vec<str> = [date.clone(),start.clone(),end.clone(),"$minutes",client.id.clone(),
+        if client.id.is_empty() { name.clone() } else { "" },project.clone(),
+        if project.is_empty() { code.clone() } else { "" },options[7].clone()]
+    if old.id == 0 {
+        params.push(if auto_entry { "suggested" } else { "confirmed" })
+        params.push(origin)
+        params.push(key)
+        params.push(if extra { "1" } else { "0" })
+        params.push(if comp { "1" } else { "0" })
+        params.push(now.clone())
+        params.push(now.clone())
+        execute_row(db,"INSERT INTO entries(work_date,start_time,end_time,minutes,client_id,client_text,project_id,project_text,description,status,origin,source_key,overtime,comp_time,created_at,updated_at) VALUES(?,?,?,?,NULLIF(?,''),?,NULLIF(?,''),?,?,?, ?,NULLIF(?,''),?,?,?,?)",params)?
+        id = Sql.last_id(db)
+        action = "created"
+    } else if old.status == "suggested" {
+        params.push(now.clone())
+        params.push("$id")
+        execute_row(db,"UPDATE entries SET work_date=?,start_time=?,end_time=?,minutes=?,client_id=NULLIF(?,''),client_text=?,project_id=NULLIF(?,''),project_text=?,description=?,updated_at=? WHERE id=? AND status='suggested'",params)?
+        action = "updated"
+    }
+    let last = if json && code.is_empty() { recent_project(db,client)? } else { "" }
+    exec(db,"COMMIT")?
+    let label = client.name.clone()
+    if json {
+        let out = "{\"client\":${std.json.encode(label)},\"id\":$id"
+        if code.is_empty() { out.push(",\"last_project\":${std.json.encode(last)}") }
+        out.push(",\"result\":\"$action\"}\n")
+        return Output { text: out }
+    }
+    let text = ""
+    if client.id.is_empty() {
+        text.push("aviso: cliente '$label' não cadastrado — gravado como texto cru (cadastre pela UI ou adicione um alias)\n")
+    }
+    text.push("registrado #$id: $date $start-$end (${hhmm(minutes)}) $label\n")
+    Output { text }
+}
+
+test "project prefixes, time and accent folding" {
+    assert project_code("  Os nº 0001  ") == "0001"
+    assert project_code("GAP-42") == "42"
+    assert project_code("OC:abc") == "OC:abc"
+    assert time_min("23:59") == 1439
+    assert time_min("24:00") == -1
+    assert client_key(" João  ÁGIL ") == "joao agil"
+}

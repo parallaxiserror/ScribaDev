@@ -12,6 +12,30 @@
 #include <cmath>
 
 namespace scriba::pure {
+#ifdef SCRIBA_BLOOD
+static Tokens themeTokens(const QString& slug,bool dark,double zoom) {
+    const auto name=slug.toUtf8();
+    std::string data(2048,'\0');
+    const auto size=blood_checked(scriba_theme(
+        reinterpret_cast<const uint8_t*>(name.constData()),name.size(),dark,zoom,
+        reinterpret_cast<uint8_t*>(data.data()),data.size()));
+    if(!size||size>data.size()) throw std::runtime_error("Invalid Blood theme");
+    data.resize(size);
+    Tokens result;
+    for(size_t begin=0;begin<data.size();) {
+        const auto end=data.find('\n',begin),sep=data.find('=',begin);
+        if(end==std::string::npos||sep>=end) throw std::runtime_error("Invalid theme token");
+        result.emplace(data.substr(begin,sep-begin),data.substr(sep+1,end-sep-1));
+        begin=end+1;
+    }
+    return result;
+}
+static const std::map<QString,Tokens> palettes=[]{
+    std::map<QString,Tokens> themes;
+    for(auto name:{"vscode","sublime","claude","light"}) themes.emplace(name,themeTokens(name,false,1.));
+    return themes;
+}();
+#else
 static const std::map<QString,Tokens> palettes {
     {"vscode", {
         {"name","vscode"}, {"label","Escuro (VS Code)"}, {"dark","True"},
@@ -66,6 +90,7 @@ static const std::map<QString,Tokens> palettes {
         {"radius","6"}, {"radius_sm","4"},
     }},
 };
+#endif
 const Tokens& themePalette(const QString& slug) { return palettes.at(slug); }
 static QString foreground;
 QString asset(const QString& path) {
@@ -90,12 +115,16 @@ QIcon icon(const QString& name, const QString& color) {
     return QIcon(svgFile(name+col.mid(1),f.readAll().replace("#212121",col.toUtf8())));
 }
 Tokens applyTheme(const QString& slug, double zoom) {
+#ifdef SCRIBA_BLOOD
+    auto t=themeTokens(slug,qApp->styleHints()->colorScheme()==Qt::ColorScheme::Dark,zoom);
+#else
     auto t=palettes.at(palettes.count(slug)?slug:qApp->styleHints()->colorScheme()==Qt::ColorScheme::Dark?"vscode":"light");
-    foreground=QString::fromStdString(t["text"]);
     for(auto key:{"font_size","font_size_small"})
         t[key]=std::to_string(std::max(1,int(std::nearbyint(std::stoi(t[key])*zoom))));
     t["field_radius"]=std::to_string(std::stoi(t["radius"])+3);
     t["ui"]=R"("Inter", "Segoe UI Variable", "Segoe UI", "sans-serif")";
+#endif
+    foreground=QString::fromStdString(t["text"]);
     auto svg=[&](const char* key,int size,const QString& body,const char* token="text") {
         auto color=QString::fromStdString(t[token]);
         auto data=QString("<svg xmlns='http://www.w3.org/2000/svg' width='%1' height='%1'>%2</svg>").arg(size).arg(body.arg(color));

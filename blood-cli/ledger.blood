@@ -100,7 +100,14 @@ fn list_hours(db: u64, args: Vec<str>) -> Output needs { Sql, std.Unsafe, std.sy
     Output { text: out }
 }
 
-fn timesheet(args: Vec<str>) -> Option<Output> needs { Sql, std.Unsafe, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+fn expand_home(path: str) -> Option<str> needs { std.sys.Env } {
+    if !path.starts_with("~/") { return .Some(path.clone()) }
+    let key = if flavor() == .Windows { "USERPROFILE" } else { "HOME" }
+    let .Some(home) = std.sys.Env.var_non_empty(key) else { return .None }
+    .Some(std.path.join(home,path[2..path.len()].clone()))
+}
+
+fn timesheet(args: Vec<str>) -> Option<Output> needs { Platform, Sql, std.Unsafe, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.FsSys } {
     if args.len() < 2 { return .None }
     let dir = profile()
     if !std.path.is_abs_in(flavor(),dir) { return .None }
@@ -108,16 +115,63 @@ fn timesheet(args: Vec<str>) -> Option<Output> needs { Sql, std.Unsafe, std.sys.
     let disabled = Output { text: "apontamento de horas não ativado — ligue com [timesheet] enabled = true no config.toml\n", code: 2 }
     let .Some(table) = cfg.get_table("timesheet") else { return .Some(disabled) }
     if !(table.get_bool("enabled") ?? false) { return .Some(disabled) }
-    if args[1] != "list" { return .None }
+    let cmd = args[1].clone()
+    if cmd != "list" && cmd != "add" && cmd != "suggest" && cmd != "backup" && cmd != "sync" && cmd != "export" && cmd != "import" { return .None }
     let setting = (table.get_str("db_path") ?? "").trim()
-    let path = if setting.is_empty() { std.path.join(dir,"timesheet.db") } else { setting.clone() }
+    let .Some(raw) = expand_home(setting) else { return .None }
+    let path = if raw.is_empty() { std.path.join(dir,"timesheet.db") } else { clean_folder(raw) }
     if !std.path.is_abs_in(flavor(),path) { return .None }
-    let db = database(path,1) catch { _ => return .None }
+    if cmd == "backup" && !exists(path) {
+        return .Some(Output { text: "nada para fazer backup — o banco ainda não existe.\n", code: 1 })
+    }
+    let parent = std.path.parent_in(flavor(),path) catch { _ => return .None }
+    std.sys.Fs.make_dir_all(parent) catch { _ => return .None }
+    let db = database(path,32774) catch { _ => return .None }
     defer { let _ = Sql.close(db) }
+    let json = cmd == "suggest" || args.contains("--json")
     let version = db_version(db) catch { _ => return .None }
-    if version > 4 { return .Some(hour_error("O banco de apontamentos é de uma versão futura.",args.contains("--json"))) }
-    if version != 4 { return .None }
-    let result = list_hours(db,args) catch { _ => return .None }
+    if version > 4 { return .Some(hour_error("O banco de apontamentos é de uma versão futura.",json)) }
+    ledger_init(db) catch { _ => return .Some(hour_error("falha ao preparar o banco de apontamentos",json)) }
+    if cmd == "sync" {
+        let root = recordings(dir,cfg) catch { _ => return .None }
+        if !valid_dir(root) { return .Some(hour_error("Pasta de gravações indisponível",json)) }
+        let result = sync_hours(db,root,table) catch { _ => return .Some(hour_error("falha ao sincronizar apontamentos",json)) }
+        return .Some(result)
+    }
+    if cmd == "import" {
+        let names = Vec.new<str>()
+        for i in 2..args.len() {
+            if args[i] != "--dry-run" { names.push(args[i].clone()) }
+        }
+        if names.len() != 1 { return .Some(Output { text: "uso: scribadev timesheet import PLANILHA.xlsx [--dry-run]\n", code: 2 }) }
+        let .Some(file) = expand_home(names[0]) else { return .None }
+        let result = import_hours(db,file,args.contains("--dry-run"),json) catch { _ => return .Some(hour_error("falha ao importar a planilha",json)) }
+        return .Some(result)
+    }
+    if cmd == "export" {
+        let .Some(output) = expand_home((table.get_str("export_dir") ?? "").trim()) else { return .None }
+        let .Some(folder) = hour_option(args,"--out",output) else { return .Some(hour_error("valor ausente para --out",json)) }
+        let destination = folder.clone()
+        if folder.is_empty() {
+            let doc = documents()
+            if !std.path.is_abs_in(flavor(),doc) { return .None }
+            destination = std.path.join_in(flavor(),doc,"ScribaDev/Apontamentos")
+        }
+        let result = export_hours(db,args,destination) catch { _ => return .Some(hour_error("falha ao exportar a planilha",json)) }
+        return .Some(result)
+    }
+    if cmd == "backup" {
+        let .Some(target) = expand_home((table.get_str("backup_dir") ?? "").trim()) else { return .None }
+        let folder = if target.is_empty() { std.path.join(dir,"backups") } else { clean_folder(target) }
+        if !std.path.is_abs_in(flavor(),folder) { return .None }
+        let result = backup_hours(db,path,clean_folder(folder),json) catch { _ => return .Some(hour_error("Falha ao salvar backup.",json)) }
+        return .Some(result)
+    }
+    if cmd == "list" {
+        let result = list_hours(db,args) catch { _ => return .None }
+        return .Some(result)
+    }
+    let result = save_hours(db,args) catch { _ => return .Some(hour_error("falha ao gravar o apontamento",json)) }
     .Some(result)
 }
 

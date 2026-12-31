@@ -25,6 +25,10 @@ pub fn padding(elapsed: f64, rate: i32, frames: i64, threshold: f64) -> i64 {
 // Accumulate PCM as integers, never allocating a temporary mono track.
 @export("scriba_resample")
 pub fn resample(data: [u8], rate: u64, channels: u64, mut out: [f32]) -> bool {
+    resample_pcm(data,rate,channels,mut out)
+}
+
+fn resample_pcm(data: [u8], rate: u64, channels: u64, mut out: [f32]) -> bool {
     if rate < 8000 || rate > 384000 || channels == 0 || channels > 32 { return false }
     let stride = 2 * channels
     let frames = data.len / stride

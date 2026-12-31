@@ -1,5 +1,5 @@
 # Experimental port. The default build remains the executable reference for
-# differential tests. Only the CLI needs the locked Blood TOML package.
+# differential tests. The CLI uses locked Blood packages for TOML, XML and ZIP.
 option(SCRIBA_BLOOD "Compile the Blood implementation of the desktop core" OFF)
 if(NOT SCRIBA_BLOOD)
     return()

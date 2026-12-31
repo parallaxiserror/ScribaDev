@@ -1,0 +1,104 @@
+namespace scriba_cli
+
+fn minute_text(m: i32) -> str {
+    let h = two(m.to_i64()/60)
+    let rest = two(m.to_i64()%60)
+    "$h:$rest"
+}
+
+fn sync_meeting(db: u64, s: u64, folder: str, minimum: f64, rounding: i64) needs { Sql, std.Unsafe, std.sys.Fs, std.sys.Clock } fails { DbError } {
+    if exists(std.path.join(folder,".deleted")) { return }
+    let meta = read_object(std.path.join(folder,"meta.json"))?
+    let c = std.json.Cursor.new(meta)
+    if (c.bool_or("test",false) catch { _ => false }) || value(meta,"status") != "done" { return }
+    let start = value(meta,"started_at")
+    let end = value(meta,"ended_at")
+    let .Some(t1) = origin_time(start) else { return }
+    let .Some(t2) = origin_time(end) else { return }
+    let date = start[0..10].clone()
+    let crossed = date != end[0..10].clone()
+    let length = c.f64_or("duration_seconds",0.0) catch { _ => 0.0 }
+    let b: i32 = -1
+    let a = scriba.suggest(time_min(start[11..16]).to_i32(),time_min(end[11..16]).to_i32(),
+        crossed,((t2.utc_ms-t1.utc_ms)/1000).to_f64(),length,minimum,rounding,mut b)
+    if a < 0 || b <= a { return }
+    let title = value(meta,"title")
+    if title.is_empty() { title = value(meta,"meeting_title") }
+    if crossed { title.push(" [call cruzou a meia-noite - revisar fim]") }
+    let name = value(meta,"client")
+    let client = resolve_client(db,name)?
+    let now = local_now()?
+    save_row(s,[date,minute_text(a),minute_text(b),"${b-a}",client.id.clone(),name,title,folder.clone(),start,now.clone(),now.clone()])?
+}
+
+fn entry_count(db: u64) -> i64 needs { Sql } fails { DbError } {
+    let stmt = prepare(db,"SELECT count(*) FROM entries")?
+    defer { let _ = Sql.finalize(stmt) }
+    if !next(stmt)? { fail .Query }
+    Sql.integer(stmt,0)
+}
+
+fn sync_hours(db: u64, root: str, table: toml.Value) -> Output needs { Sql, std.Unsafe, std.sys.Fs, std.sys.Clock } fails { DbError } {
+    let folders = meeting_folders(root)?
+    let minimum = (table.get_int("min_meeting_minutes") ?? 10).to_f64()
+    let rounding = table.get_int("round_minutes") ?? 15
+    let sql = "INSERT INTO entries(work_date,start_time,end_time,minutes,client_id,client_text,description,status,origin,meeting_folder,meeting_started_at,created_at,updated_at) VALUES(?,?,?,?,NULLIF(?,''),?,?,'suggested','scriba',?,?,?,?) "
+    sql.push("ON CONFLICT(meeting_started_at) WHERE meeting_started_at IS NOT NULL DO UPDATE SET work_date=excluded.work_date,start_time=excluded.start_time,end_time=excluded.end_time,minutes=excluded.minutes,client_id=excluded.client_id,client_text=excluded.client_text,description=excluded.description,meeting_folder=excluded.meeting_folder,updated_at=excluded.updated_at WHERE status='suggested'")
+    exec(db,"BEGIN IMMEDIATE")?
+    let s = prepare(db,sql)?
+    defer { let _ = Sql.finalize(s) }
+    let before = entry_count(db)?
+    for folder in folders { sync_meeting(db,s,folder,minimum,rounding)? }
+    let added = entry_count(db)? - before
+    exec(db,"COMMIT")?
+    Output { text: "$added sugestão(ões) nova(s) de apontamento\n" }
+}
+
+fn backup_name(name: str) -> bool {
+    if name.len() != 23 || !name.starts_with("timesheet-") || !name.ends_with(".db") { return false }
+    if !name.is_char_boundary(20) { return false }
+    (try std.time.parse_date(name[10..20])).is_ok()
+}
+
+fn backup_hours(db: u64, path: str, folder: str, json: bool) -> Output needs { Sql, std.sys.Fs, std.sys.Clock } fails { DbError } {
+    let now = local_now()?
+    let file = std.path.join_in(flavor(),folder,"timesheet-${now[0..10]}.db")
+    let source = std.sys.Fs.stat(path) catch { _ => fail .Query }
+    let .Some(identity) = source.file_id() else { fail .Query }
+    std.sys.Fs.make_dir_all(folder) catch { _ => fail .Query }
+    if (std.sys.Fs.exists(file) catch { _ => fail .Query }) {
+        let dest = std.sys.Fs.stat(file) catch { _ => fail .Query }
+        if dest.kind != .File || dest.file_id() == .Some(identity) {
+            return hour_error("O destino do backup é o banco original.",json)
+        }
+    }
+    let copy = database(file,32774)?
+    defer { let _ = Sql.close(copy) }
+    let op = Sql.backup_init(copy,c"main",db,c"main")
+    if op == 0 { return hour_error("Falha ao iniciar backup.",json) }
+    let code = Sql.backup_step(op,-1)
+    if Sql.backup_finish(op) != 0 || code != 101 { return hour_error("Falha ao salvar backup.",json) }
+    // Prune only named daily snapshots, never the live database or links.
+    let old = Vec.new<str>()
+    let children = std.sys.Fs.list(folder) catch { _ => [] }
+    for child in children {
+        if child.kind != .File || !backup_name(child.name) { continue }
+        let full = std.path.join_in(flavor(),folder,child.name)
+        let st = std.sys.Fs.stat(full) catch { _ => continue }
+        if st.file_id() != .Some(identity) { old.push(full) }
+    }
+    old.sort()
+    if old.len() > 10 {
+        for i in 0..(old.len()-10) {
+            if old[i] != file { std.sys.Fs.remove(old[i]) catch { _ => () } }
+        }
+    }
+    Output { text: "backup gravado em $file\n" }
+}
+
+test "backup retention names" {
+    assert backup_name("timesheet-2026-02-28.db")
+    assert !backup_name("timesheet-2026-02-29.db")
+    assert !backup_name("timesheet-2026-02-28.db.bak")
+    assert !backup_name("timesheet.db")
+}

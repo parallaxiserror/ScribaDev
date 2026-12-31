@@ -1,5 +1,7 @@
 # CLI Blood e comparação com a v1.5
 
+> Histórico da segunda etapa. Consulte a [terceira etapa](ledger.md) para a cobertura atual de horas, vocabulário, planilhas e interface.
+
 O trabalho está em `port/blood`. O pacote Windows continua experimental. Os comandos migrados podem rodar sem carregar o desktop. A interface gráfica ainda é a de C++ e Qt, com os mesmos motores nativos de áudio, inferência e diarização.
 
 ## O que mudou

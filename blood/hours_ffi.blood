@@ -1,0 +1,12 @@
+namespace scriba
+
+@export("scriba_round_minutes")
+pub fn round_ffi(minutes: i32, step: i64, direction: i32) -> i32 {
+    round_minutes(minutes,step,direction)
+}
+
+@export("scriba_suggest")
+pub fn suggest_ffi(start: i32, end: i32, crossed: bool, elapsed: f64,
+    recorded: f64, minimum: f64, step: i64, mut finish: i32) -> i32 {
+    suggest(start,end,crossed,elapsed,recorded,minimum,step,mut finish)
+}

@@ -39,4 +39,9 @@ fn desktop() -> i32 needs { Platform, std.Unsafe, std.os.Libc } {
     let _ = Platform.flush(0)
     rc
 }
+fn documents() -> str needs { Platform, std.sys.Env } {
+    let .Some(home) = std.sys.Env.var_non_empty("HOME") else { return "" }
+    std.path.join(home,"Documents")
+}
+
 fn flavor() -> std.path.PathFlavor { .Posix }

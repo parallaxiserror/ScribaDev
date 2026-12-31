@@ -37,6 +37,18 @@ pub fn main() -> u8 {
             if bar.owner == 0 { return 1 }
             defer { remove_tray(bar) }
             invoke_tray(bar)
+            // AppKit dispatches performActionForItemAtIndex: synchronously.
+            // Hidden windows can suspend rendering, so consume the native callback here.
+            if flavor() == .Posix {
+                let check = example()
+                check.hidden = true
+                let id = read_tray(bar)
+                if id != 1 { return 1 }
+                let _ = tray_event(mut check,id)
+                if check.hidden || !check.reopen || read_tray(bar) != 0 { return 1 }
+                std.os.print("Tray OK\n") catch { _ => return 1 }
+                return 0
+            }
             let screen = ui.Scene.new<Event>(360.0,160.0)
             let d = example()
             d.hidden = true

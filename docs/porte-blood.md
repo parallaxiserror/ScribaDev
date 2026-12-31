@@ -1,5 +1,7 @@
 # Porte experimental para Blood
 
+A [revisão r11](blood/desktop26.md) otimiza o TinyASR Live. O relatório compara a primeira parcial e a chegada do mesmo texto nos dois canais, com o modelo recém-carregado e residente.
+
 A [revisão r10](blood/desktop24.md) compara as 47 telas e estados com o C++/Qt em quatro temas e duas escalas. Inclui a validação do TinyASR Live com duas faixas de áudio e as limitações conhecidas.
 
 A branch `port/blood` parte de `cef122f`, depois do lançamento v1.5. A compilação padrão sem `SCRIBA_BLOOD` continua disponível para comparar o comportamento. O [desktop em Blood r9](blood/desktop23.md) tem build próprio sem Qt, edições Windows x64 com CUDA embarcado ou CPU e Metal integrado no macOS ARM64. O relatório compara Python, C++/Qt e Blood e detalha a correção da regressão CUDA da [r8](blood/desktop22.md) em relação à [r6](blood/desktop14.md). A [r7](blood/desktop21.md) documenta o experimento com CUDA sob demanda. As seções a seguir documentam as implementações anteriores com Qt. A v1.5 estável permanece inalterada.

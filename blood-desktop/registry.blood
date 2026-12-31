@@ -1,0 +1,237 @@
+namespace scriba_cli
+
+struct ClientRow { id: str, name: str, active: bool = true }
+struct Registry {
+    rows: Vec<ClientRow> = []
+    selected: str = ""
+    names: Vec<str> = []
+    projects: Vec<ClientRow> = []
+    mode: str = ""
+    edit: str = ""
+    alternate: str = ""
+    code: str = ""
+    label: str = ""
+}
+
+fn load_registry(mut view: Registry, db: u64) needs { Sql, std.Unsafe } fails { DbError } {
+    let list = prepare(db,"SELECT id,name,active FROM clients ORDER BY active DESC,name COLLATE NOCASE")?
+    defer { let _ = Sql.finalize(list) }
+    view.rows = []
+    let found = false
+    while next(list)? {
+        let id = column(list,0)?
+        if id == view.selected { found = true }
+        view.rows.push(ClientRow { id, name: column(list,1)?, active: Sql.integer(list,2) != 0 })
+    }
+    if !found { view.selected = if view.rows.is_empty() { "" } else { view.rows[0].id.clone() } }
+    view.names = []
+    view.projects = []
+    if view.selected.is_empty() { return }
+    let aliases = prepare(db,"SELECT alias FROM client_aliases WHERE client_id=? ORDER BY alias")?
+    defer { let _ = Sql.finalize(aliases) }
+    bind(aliases,1,view.selected)?
+    while next(aliases)? { view.names.push(column(aliases,0)?) }
+    let projects = prepare(db,"SELECT id,code,label,active FROM projects WHERE client_id=? ORDER BY code")?
+    defer { let _ = Sql.finalize(projects) }
+    bind(projects,1,view.selected)?
+    while next(projects)? {
+        view.projects.push(ClientRow { id: column(projects,0)?, name: combine(column(projects,1)?,column(projects,2)?,"  -  "), active: Sql.integer(projects,3) != 0 })
+    }
+}
+
+fn seed_registry(db: u64, stamp: str) needs { Sql, std.Unsafe } fails { DbError } {
+    let pending = prepare(db,"SELECT id,COALESCE(client_id,''),client_text,COALESCE(project_id,''),project_text FROM entries WHERE status='confirmed' AND (client_id IS NULL OR project_id IS NULL) ORDER BY id")?
+    defer { let _ = Sql.finalize(pending) }
+    let rows = Vec.new<Vec<str>>()
+    while next(pending)? {
+        rows.push([column(pending,0)?,column(pending,1)?,column(pending,2)?,column(pending,3)?,column(pending,4)?])
+    }
+    for r in rows {
+        let id = r[1].clone()
+        let name = simple(r[2])
+        if id.is_empty() && !name.is_empty() {
+            id = resolve_client(db,name)?.id
+            if id.is_empty() {
+                execute_row(db,"INSERT OR IGNORE INTO clients(name,created_at) VALUES(?,?)",[name.clone(),stamp.clone()])?
+                id = resolve_client(db,name)?.id
+            }
+        }
+        if id.is_empty() { continue }
+        let project = r[3].clone()
+        let code = project_code(r[4])
+        if project.is_empty() && !code.is_empty() {
+            project = project_id(db,id,code)?
+            if project.is_empty() {
+                execute_row(db,"INSERT INTO projects(client_id,code) VALUES(?,?)",[id.clone(),code.clone()])?
+                project = project_id(db,id,code)?
+            }
+        }
+        execute_row(db,"UPDATE entries SET client_id=?,project_id=NULLIF(?,'') WHERE id=?",[id.clone(),project.clone(),r[0].clone()])?
+    }
+}
+
+fn change_registry(db: u64, view: Registry, op: str, param: str, stamp: str) -> str needs { Sql, std.Unsafe } fails { DbError } {
+    let id = view.selected.clone()
+    let name = simple(view.edit)
+    exec(db,"BEGIN IMMEDIATE")?
+    errdefer { exec(db,"ROLLBACK") catch { _ => () } }
+    if op == "seed" {
+        seed_registry(db,stamp)?
+    } else if op == "new" {
+        if name.is_empty() { fail .Query }
+        let known = resolve_client(db,name)?
+        if !known.id.is_empty() { id = known.id.clone() }
+        else {
+            execute_row(db,"INSERT INTO clients(name,created_at) VALUES(?,?) ON CONFLICT(name) DO UPDATE SET active=1",[name.clone(),stamp.clone()])?
+            id = resolve_client(db,name)?.id
+        }
+    } else {
+        if id.is_empty() { fail .Query }
+        let check = prepare(db,"SELECT name FROM clients WHERE id=?")?
+        defer { let _ = Sql.finalize(check) }
+        bind(check,1,id)?
+        if !next(check)? { fail .Query }
+        let old = column(check,0)?
+        if op == "rename" || op == "alias" {
+            let title = if op == "rename" { name.clone() } else { simple(view.alternate) }
+            let key = client_key(title)
+            let owner = resolve_client(db,title)?
+            if key.is_empty() || (!owner.id.is_empty() && owner.id != id) { fail .Query }
+            if op == "rename" {
+                execute_row(db,"UPDATE clients SET name=? WHERE id=?",[title.clone(),id.clone()])?
+                if key != client_key(old) {
+                    execute_row(db,"INSERT OR IGNORE INTO client_aliases(client_id,alias,alias_norm) VALUES(?,?,?)",[id.clone(),old.clone(),client_key(old)])?
+                }
+            } else {
+                execute_row(db,"INSERT INTO client_aliases(client_id,alias,alias_norm) VALUES(?,?,?)",[id.clone(),title.clone(),key.clone()])?
+            }
+        } else if op == "toggle" {
+            execute_row(db,"UPDATE clients SET active=1-active WHERE id=?",[id.clone()])?
+        } else if op == "project" {
+            let code = project_code(view.code)
+            if code.is_empty() { fail .Query }
+            execute_row(db,"INSERT INTO projects(client_id,code,label) VALUES(?,?,?) ON CONFLICT(client_id,code) DO UPDATE SET active=1,label=CASE WHEN excluded.label='' THEN projects.label ELSE excluded.label END",[id.clone(),code.clone(),view.label.trim()])?
+        } else if op == "switch" {
+            execute_row(db,"UPDATE projects SET active=1-active WHERE client_id=? AND id=?",[id.clone(),param.clone()])?
+        } else if op == "merge" {
+            let dst = resolve_client(db,name)?
+            if dst.id.is_empty() || id == dst.id || client_key(name) != client_key(dst.name) { fail .Query }
+            execute_row(db,"UPDATE entries SET client_id=? WHERE client_id=?",[dst.id.clone(),id.clone()])?
+            execute_row(db,"UPDATE client_aliases SET client_id=? WHERE client_id=?",[dst.id.clone(),id.clone()])?
+            let q = prepare(db,"SELECT id,code FROM projects WHERE client_id=?")?
+            defer { let _ = Sql.finalize(q) }
+            bind(q,1,id)?
+            let items = Vec.new<ClientRow>()
+            while next(q)? { items.push(ClientRow { id: column(q,0)?, name: column(q,1)? }) }
+            for row in items {
+                let other = project_id(db,dst.id,project_code(row.name))?
+                if other.is_empty() {
+                    execute_row(db,"UPDATE projects SET client_id=? WHERE id=?",[dst.id.clone(),row.id.clone()])?
+                } else {
+                    execute_row(db,"UPDATE entries SET project_id=? WHERE project_id=?",[other.clone(),row.id.clone()])?
+                    execute_row(db,"DELETE FROM projects WHERE id=?",[row.id.clone()])?
+                }
+            }
+            execute_row(db,"INSERT OR IGNORE INTO client_aliases(client_id,alias,alias_norm) VALUES(?,?,?)",[dst.id.clone(),old.clone(),client_key(old)])?
+            execute_row(db,"DELETE FROM clients WHERE id=?",[id.clone()])?
+            id = dst.id.clone()
+        } else { fail .Query }
+    }
+    exec(db,"COMMIT")?
+    id
+}
+
+fn registry_view(r: Registry, mut v: ui.View<Event>, t: Ink) {
+    let selected = ClientRow { id: "", name: "" }
+    for row in r.rows { if row.id == r.selected { selected = row.clone() } }
+    v.row("columns",ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
+        v.col("left",ui.Box { w: .Fill, h: .Fill, gap: 6.0 }) { mut v =>
+            v.scroll("clients",ui.Box { h: .Fill, style: t.border }) { mut v =>
+                for c in r.rows {
+                    v.row(c.id,ui.Box { style: if c.id == r.selected { t.stripe } else { t.band } }) { mut v =>
+                        v.on_click(.Registry("pick",c.id.clone()))
+                        v.text("name",if c.active { c.name.clone() } else { "${c.name} (inativo)" },if c.active { t.normal } else { t.muted })
+                    }
+                }
+            }
+            if r.mode.is_empty() {
+                v.row("actions",ui.Box { gap: 4.0 }) { mut v =>
+                    v.button_styled("new","Novo…",t.primary,.Registry("ask","new"))
+                    if !r.selected.is_empty() {
+                        v.button_styled("rename","Renomear…",t.btn,.Registry("ask","rename"))
+                        v.button_styled("toggle",if selected.active { "Desativar" } else { "Ativar" },t.btn,.Registry("toggle",""))
+                        v.button_styled("merge","Mesclar em…",t.btn,.Registry("ask","merge"))
+                    }
+                }
+                v.button_styled("history","Cadastrar a partir do histórico…",t.btn,.Registry("ask","seed"))
+            } else {
+                let title = if r.mode == "merge" { "Transferir apontamentos, projetos e aliases de ${selected.name} para o cliente abaixo e mesclar os cadastros?" }
+                    else if r.mode == "seed" { "Cadastrar clientes e projetos dos apontamentos confirmados de todos os meses?" }
+                    else if r.mode == "rename" { "Renomear ${selected.name}" } else { "Novo cliente" }
+                v.text_box("prompt",title,.Fill,.Hug,t.normal)
+                if r.mode != "seed" {
+                    v.field("edit","Nome do cliente",r.edit,ui.FieldSpec { style: t.field }) { move s => Event.Registry("edit",move s) }
+                }
+                v.row("buttons",ui.Box { gap: 6.0 }) { mut v =>
+                    v.button_styled("cancel","Cancelar",t.btn,.Registry("ask",""))
+                    v.button_styled("save","Confirmar",t.primary,.Registry(r.mode.clone(),""))
+                }
+            }
+        }
+        v.col("right",ui.Box { w: .Fill, h: .Fill, gap: 6.0 }) { mut v =>
+            v.text("aliases","Aliases (grafias que resolvem para este cliente)",t.normal)
+            v.scroll("names",ui.Box { h: .Fill, style: t.border }) { mut v =>
+                for i in 0..r.names.len() { v.text("name-$i",r.names[i],t.normal) }
+            }
+            v.row("alt",ui.Box { gap: 5.0 }) { mut v =>
+                v.field("name","novo alias…",r.alternate,ui.FieldSpec { style: t.field }) { move s => Event.Registry("alt",move s) }
+                v.button_styled("add","Adicionar",t.btn,.Registry("alias",""))
+            }
+            v.text("projects","OS/projetos do cliente (clique para ativar ou desativar)",t.normal)
+            v.scroll("codes",ui.Box { h: .Fill, style: t.border }) { mut v =>
+                for p in r.projects {
+                    v.row(p.id,ui.Box { style: t.band }) { mut v =>
+                        v.on_click(.Registry("switch",p.id.clone()))
+                        v.text("name",if p.active { p.name.clone() } else { "${p.name} (inativa)" },if p.active { t.normal } else { t.muted })
+                    }
+                }
+            }
+            v.row("project",ui.Box { gap: 5.0 }) { mut v =>
+                v.field("code","código (ex.: 123456)…",r.code,ui.FieldSpec { style: t.field }) { move s => Event.Registry("code",move s) }
+                v.field("label","rótulo (opcional)…",r.label,ui.FieldSpec { style: t.field }) { move s => Event.Registry("label",move s) }
+                v.button_styled("add","Adicionar",t.btn,.Registry("project",""))
+            }
+        }
+    }
+}
+
+test "registry seeds confirmed hours, normalizes aliases, toggles projects and merges duplicate codes" {
+    provide { std.Unsafe, Sql } {
+        let db = database(":memory:",6) catch { _ => 0 }
+        assert db != 0
+        defer { let _ = Sql.close(db) }
+        assert (try ledger_init(db)).is_ok()
+        assert (try exec(db,"INSERT INTO entries(work_date,start_time,end_time,minutes,client_text,project_text,created_at,updated_at) VALUES('2026-07-01','10:00','11:00',60,'Acme','OS 123','a','b')")).is_ok()
+        let r = Registry {}
+        assert (try change_registry(db,r,"seed","","a")).is_ok()
+        assert (try load_registry(mut r,db)).is_ok()
+        assert r.rows.len() == 1 && r.projects.len() == 1 && r.projects[0].name == "123"
+        assert (try change_registry(db,r,"switch",r.projects[0].id,"a")).is_ok()
+        assert (try load_registry(mut r,db)).is_ok() && !r.projects[0].active
+        r.alternate = "São Paulo"
+        assert (try change_registry(db,r,"alias","","a")).is_ok()
+        r.edit = "Alfa"
+        assert (try change_registry(db,r,"rename","","a")).is_ok()
+        assert (try change_registry(db,r,"merge","","a")).is_err()
+        r.edit = "Beta"
+        assert (try register_client(db,"Beta","123","a")).is_ok()
+        assert (try change_registry(db,r,"merge","","a")).is_ok()
+        assert (try load_registry(mut r,db)).is_ok()
+        assert r.rows.len() == 1 && r.projects.len() == 1 && r.names.len() == 3
+        let alias = resolve_client(db,"sao paulo") catch { _ => Customer { name: "" } }
+        assert alias.name == "Beta"
+        let b = Worklog {}
+        assert (try load_month(mut b,db,"2026-07")).is_ok()
+        assert b.rows.len() == 1 && b.rows[0].client == "Beta" && b.rows[0].project == "123"
+    }
+}

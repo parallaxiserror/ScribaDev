@@ -24,8 +24,7 @@ enum Event {
     Mark(u64,bool)
     HourPage(u64)
     HourFilter(str)
-    Customer(bool,str)
-    Register
+    Registry(str,str)
     Compact
     Shot
     Count(i32)
@@ -299,18 +298,49 @@ fn handle(mut d: Desk, move e: Event) needs { Screen, Voices, Power, Tiny, Libra
         }
         .HourPage(i) => {
             d.work.page = i
-            return
-        }
-        .Customer(project,text) => {
-            if project { d.work.project = move text } else { d.work.client = move text }
-            return
-        }
-        .Register => {
+            if i != 3 { return }
             let db = work_db()?
             defer { let _ = Sql.close(db) }
-            register_client(db,d.work.client,d.work.project,local_now()?)?
-            d.work.project = ""
-            d.work.client = ""
+            load_registry(mut d.work.registry,db)?
+            return
+        }
+        .Registry(op,text) => {
+            if d.panel != .Hours || d.work.page != 3 { return }
+            if op == "edit" { d.work.registry.edit = move text
+                return
+            }
+            if op == "alt" { d.work.registry.alternate = move text
+                return
+            }
+            if op == "code" { d.work.registry.code = move text
+                return
+            }
+            if op == "label" { d.work.registry.label = move text
+                return
+            }
+            if op == "ask" {
+                d.work.registry.mode = move text
+                d.work.registry.edit = ""
+                if d.work.registry.mode == "rename" {
+                    for row in d.work.registry.rows {
+                        if row.id == d.work.registry.selected { d.work.registry.edit = row.name.clone() }
+                    }
+                }
+                return
+            }
+            let db = work_db()?
+            defer { let _ = Sql.close(db) }
+            if op == "pick" {
+                d.work.registry = Registry { selected: text.clone() }
+                load_registry(mut d.work.registry,db)?
+                return
+            }
+            let selected = change_registry(db,d.work.registry,op,text,local_now()?) catch { _ => {
+                d.message = "Confira o cliente, o código ou o alias. Cadastros conflitantes não foram alterados."
+                return
+            } }
+            d.work.registry = Registry { selected }
+            d.message = "Cadastro atualizado."
         }
         .Compact => {
             d.compact = !d.compact

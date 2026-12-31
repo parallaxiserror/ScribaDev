@@ -34,12 +34,6 @@ jobs:
         run: cmake -S blood-desktop -B build/desk -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=14.2 -DSCRIBA_METAL=ON -DSCRIBA_DIARIZATION=ON -DSCRIBA_DIARIZATION_TEST=ON -DSCRIBA_WHISPER_TEST_DIR=build/speech
       - run: cmake --build build/desk --config Release --parallel 4
       - run: ctest --test-dir build/desk -C Release --output-on-failure -j 3
-      - if: runner.os == 'macOS'
-        name: Exercise AppKit menu dispatch on Apple Silicon
-        timeout-minutes: 2
-        run: |
-          test "$(uname -m)" = arm64
-          build/desk/scribadev --check-tray
       - shell: pwsh
         run: |
           $cli = if ($IsWindows) { "build/desk/scribadev.exe" } else { "build/desk/scribadev" }
@@ -62,3 +56,22 @@ jobs:
           name: Blood-macOS-arm64-benchmarks
           path: build/mac-blood.csv
           if-no-files-found: error
+      - if: runner.os == 'macOS'
+        name: Exercise AppKit menu dispatch on Apple Silicon
+        timeout-minutes: 2
+        run: |
+          test "$(uname -m)" = arm64
+          build/desk/scribadev --check-tray &
+          pid=$!
+          for second in {1..20}; do
+            if ! kill -0 "$pid" 2>/dev/null; then
+              wait "$pid"
+              exit $?
+            fi
+            sleep 1
+          done
+          sample "$pid" 1 -file build/tray-sample.txt || true
+          head -n 85 build/tray-sample.txt || true
+          kill "$pid" || true
+          echo "::error::No AppKit tray response in 20 seconds"
+          exit 1

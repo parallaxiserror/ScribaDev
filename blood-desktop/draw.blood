@@ -358,7 +358,7 @@ fn render_gallery(root: str, zoomed: bool) -> bool needs { ui.WindowHost, std.sy
                 d.hours = true
                 d.inputs[7] = "2026-07"
                 d.work.page = if i == 3 { 0 } else { i-24 }
-                d.work.clients = ["Delta Peças · MM03","Vetra"]
+                d.work.registry = Registry { rows: [ClientRow { id: "1", name: "Vetra" }], selected: "1", projects: [ClientRow { id: "1", name: "123456" }] }
                 d.work.rows = [HourLine { id: 1, day: "2026-07-14", period: "09:00-10:00", minutes: 60, client: "Delta Peças", project: "MM03", note: "dia seguinte" },
                     HourLine { id: 2, day: "2026-07-13", period: "08:00-13:00", minutes: 300, client: "Vetra", project: "", note: "manha" },
                     HourLine { id: 3, day: "2026-07-13", period: "14:00-15:00", minutes: 60, client: "Cliente Novo", project: "", note: "call sugerida", suggested: true }]

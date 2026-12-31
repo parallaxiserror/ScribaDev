@@ -44,10 +44,9 @@ struct Worklog {
     filter: str = ""
     summary: Vec<TimeGroup> = []
     rows: Vec<HourLine> = []
-    clients: Vec<str> = []
+    registry: Registry = Registry {}
     page: u64 = 0
-    client: str = ""
-    project: str = ""
+
 }
 
 fn work_db() -> u64 needs { std.sys.Env, std.sys.Fs, std.sys.FsSys, Sql, std.Unsafe } fails { DbError } {
@@ -81,10 +80,7 @@ fn load_month(mut book: Worklog, db: u64, month: str) needs { Sql, std.Unsafe } 
     }
     book.summary = hour_report(rows)
     book.rows = move rows
-    let c = prepare(db,"SELECT name,COALESCE(group_concat(p.code,', '),'') FROM clients c LEFT JOIN projects p ON p.client_id=c.id AND p.active=1 WHERE c.active=1 GROUP BY c.id ORDER BY name")?
-    defer { let _ = Sql.finalize(c) }
-    book.clients = []
-    while next(c)? { book.clients.push(combine(column(c,0)?,column(c,1)?,"   ·   ")) }
+    if book.page == 3 { load_registry(mut book.registry,db)? }
 }
 
 fn mark_hour(db: u64, row: HourLine, reject: bool, stamp: str) needs { Sql } fails { DbError } {
@@ -134,14 +130,7 @@ fn month_view(d: Desk, mut v: ui.View<Event>, t: Ink) {
         return
     }
     if book.page == 3 {
-        v.row("register",ui.Box { gap: 6.0 }) { mut v =>
-            v.field("client","Cliente",book.client,ui.FieldSpec { style: t.field }) { move s => Event.Customer(false,move s) }
-            v.field("project","Projeto",book.project,ui.FieldSpec { style: t.field }) { move s => Event.Customer(true,move s) }
-            v.button_styled("save","Cadastrar",t.primary,.Register)
-        }
-        v.scroll("clients",ui.Box { h: .Fill, style: t.field, gap: 6.0 }) { mut v =>
-            for i in 0..book.clients.len() { v.text("client-$i",book.clients[i],t.normal) }
-        }
+        registry_view(book.registry,mut v,t)
         return
     }
     v.row("bar",ui.Box { gap: 5.0, align: .Center }) { mut v =>
@@ -217,9 +206,9 @@ test "month filters, register project, confirm, post and unpost" {
         assert (try register_client(db,"Acme","MM03","2026-07-01")).is_ok()
         assert (try register_client(db,"Acme","MM03","2026-07-01")).is_ok()
         assert (try exec(db,"INSERT INTO entries(work_date,start_time,end_time,minutes,status,created_at,updated_at) VALUES('2026-07-01','10:00','11:00',60,'suggested','a','b')")).is_ok()
-        let b = Worklog {}
+        let b = Worklog { page: 3 }
         assert (try load_month(mut b,db,"2026-07")).is_ok()
-        assert b.clients.len() == 1 && b.clients[0].contains("MM03") && b.rows[0].suggested
+        assert b.registry.rows.len() == 1 && b.registry.projects[0].name == "MM03" && b.rows[0].suggested
         for sent in [false,true,false] {
             assert (try mark_hour(db,b.rows[0],false,"2026-07-01")).is_ok()
             assert (try load_month(mut b,db,"2026-07")).is_ok()

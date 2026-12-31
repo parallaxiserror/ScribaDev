@@ -1,0 +1,113 @@
+namespace scriba_cli
+
+fn valid_dir(path: str) -> bool needs { std.sys.Fs } {
+    let meta = std.sys.Fs.stat(path) catch { _ => return false }
+    meta.kind == .Dir
+}
+
+fn exists(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) catch { _ => false }
+}
+
+fn clean_folder(path: str) -> str needs { std.sys.FsSys } {
+    let absolute = if std.path.is_abs_in(flavor(),path) { path.clone() }
+    else {
+        let cwd = std.sys.cwd() catch { _ => return "" }
+        std.path.join_in(flavor(),cwd,path)
+    }
+    std.path.normalize_in(flavor(),absolute)
+}
+
+fn read_or_empty(path: str) -> Vec<u8> needs { std.sys.Fs } {
+    std.sys.Fs.read(path) catch { _ => [] }
+}
+
+fn value(doc: [u8], key: str) -> str {
+    let text = std.json.Cursor.new(doc).str_or(key,"") catch { _ => "" }
+    text.trim()
+}
+
+fn seconds(doc: [u8]) -> i64 {
+    let c = std.json.Cursor.new(doc)
+    let duration = c.f64_or("duration_seconds",0.0) catch { _ =>
+        std.num.parse_f64(value(doc,"duration_seconds")) catch { _ => 0.0 }
+    }
+    if duration > 2147483647.0 || duration < -2147483648.0 { return 0 }
+    duration.trunc().to_i64()
+}
+
+priv fn find_folder(id: i64) -> str needs { Sql, std.Unsafe, std.sys.Env } fails { DbError } {
+    let dir = profile()
+    if !std.path.is_abs_in(flavor(),dir) { fail .Query }
+    let db = database(std.path.join(dir,"index.db"),1)?
+    defer { let _ = Sql.close(db) }
+    if db_version(db)? != 3 { fail .Query }
+    let stmt = prepare(db,"SELECT folder FROM meetings WHERE id=?")?
+    defer { let _ = Sql.finalize(stmt) }
+    if Sql.bind_int(stmt,1,id) != 0 { fail .Query }
+    if !next(stmt)? { return "" }
+    column(stmt,0)?
+}
+
+fn show_json(folder: str, n: Note, meta: [u8], transcript: bool) -> str {
+    let out = "{\"action_items\":"
+    out.push(std.json.encode(n.items))
+    out.push(",\"client\":")
+    out.push(std.json.encode(value(meta,"client")))
+    out.push(",\"duration_s\":")
+    let duration = seconds(meta)
+    out.push(if duration == 0 { "null" } else { "$duration" })
+    for k in ["ended_at","export_path","folder","meeting_title","participants","started_at","status","summary","title","transcript"] {
+        if k == "transcript" && !transcript { continue }
+        out.push(",\"$k\":")
+        if k == "participants" { out.push(std.json.encode(n.participants)) }
+        else if k == "folder" { out.push(std.json.encode(folder)) }
+        else if k == "summary" { out.push(std.json.encode(n.summary)) }
+        else if k == "transcript" { out.push(std.json.encode(n.transcript)) }
+        else { out.push(std.json.encode(value(meta,k))) }
+    }
+    out.push("}\n")
+    out
+}
+
+fn show_record(args: Vec<str>) -> Option<Output> needs { Sql, std.Unsafe, std.sys.Fs, std.sys.Env, std.sys.FsSys } {
+    let target = ""
+    let count: u64 = 0
+    for i in 1..args.len() {
+        if args[i] != "--json" && args[i] != "--transcript" {
+            count += 1
+            target = args[i].clone()
+        }
+    }
+    if count != 1 || target.is_empty() {
+        return .Some(Output { text: "uso: scribadev show PASTA_OU_ID [--transcript] [--json]\n", code: 2 })
+    }
+    let folder = target.clone()
+    if !valid_dir(folder) {
+        let id = std.num.parse_i64(target) catch { _ => 0 }
+        if id > 0 { folder = find_folder(id) catch { _ => return .None } }
+    }
+    if folder.is_empty() || !valid_dir(folder) {
+        return .Some(Output { text: "erro: pasta ou id de reunião não encontrado: $target\n", code: 2 })
+    }
+    folder = clean_folder(folder)
+    if folder.is_empty() { return .None }
+    let path = std.path.join(folder,"notas.md")
+    if !exists(path) {
+        return .Some(Output { text: "erro: a nota ainda não foi gerada (veja scribadev summarize)\n", code: 1 })
+    }
+    let md = std.sys.Fs.read_text(path) catch { _ => return .None }
+    let n = note(md,read_or_empty(std.path.join(folder,".actions.json")))
+    let transcript = args.contains("--transcript")
+    if args.contains("--json") {
+        let meta = read_or_empty(std.path.join(folder,"meta.json"))
+        return .Some(Output { text: show_json(folder,n,meta,transcript) })
+    }
+    let out = n.summary.clone()
+    if out.is_empty() { out = md.replace("\r\n","\n").trim() }
+    if transcript {
+        out = if n.transcript.is_empty() { "(a nota não tem a seção de transcrição completa)" } else { n.transcript.clone() }
+    }
+    out.push("\n")
+    .Some(Output { text: out })
+}

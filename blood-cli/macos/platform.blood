@@ -1,0 +1,42 @@
+namespace scriba_cli
+
+extern service Platform {
+    fn executable(@ptr mut path: [u8], mut size: u32) -> i32 = "_NSGetExecutablePath"
+    fn real(@ptr path: [u8], @ptr mut resolved: [u8]) -> u64 = "realpath"
+    fn argc() -> u64 = "_NSGetArgc"
+    fn argv() -> u64 = "_NSGetArgv"
+    fn load(@ptr path: [u8], flags: i32) -> u64 = "dlopen"
+    fn symbol(module: u64, name: std.ffi.CStr) -> u64 = "dlsym"
+    fn flush(stream: u64) -> i32 = "fflush"
+    @indirect fn start(address: u64, @ptr exe: [u8], argc: i32, argv: u64) -> i32
+}
+
+fn profile() -> str needs { std.sys.Env } {
+    let .Some(home) = std.sys.Env.var_non_empty("HOME") else { return "" }
+    std.path.join(home,"Library/Application Support/ScribaDev")
+}
+
+fn desktop() -> i32 needs { Platform, std.Unsafe, std.os.Libc } {
+    let n: u32 = 32768
+    let input = Vec.filled<u8>(32768,0)
+    let path = Vec.filled<u8>(32768,0)
+    if Platform.executable(mut input,mut n) != 0 || Platform.real(input,mut path) == 0 { return 1 }
+    let end: u64 = 0
+    while end < path.len() && path[end] != 0 { end += 1 }
+    let exe = std.text.from_utf8_slice(path[0..end]) catch { _ => return 1 }
+    let dir = std.path.parent(exe) catch { _ => return 1 }
+    let base = if dir.ends_with("/Contents/MacOS") { "../Frameworks/" } else { "" }
+    let lib = std.path.join(dir,"${base}libscriba_desktop.dylib")
+    let module = Platform.load(terminated(lib),6)
+    if module == 0 { std.os.write_stderr("ScribaDev: módulo de interface indisponível em $lib\n")
+        return 1
+    }
+    let address = Platform.symbol(module,c"scriba_start")
+    if address == 0 { return 1 }
+    let count = std.ffi.Ptr.from_raw<i32>(Platform.argc()).read()
+    let args = std.ffi.Ptr.from_raw<u64>(Platform.argv()).read()
+    let rc = Platform.start(address,path,count,args)
+    let _ = Platform.flush(0)
+    rc
+}
+fn flavor() -> std.path.PathFlavor { .Posix }

@@ -1,0 +1,87 @@
+namespace scriba_cli
+
+// The OS supplies SQLite on both supported 64-bit targets. Handles are
+// opaque addresses. SQLite copies bound bytes immediately (SQLITE_TRANSIENT).
+extern service Sql {
+    fn open(@ptr file: [u8], mut db: u64, flags: i32, vfs: u64) -> i32 = "sqlite3_open_v2"
+    fn close(db: u64) -> i32 = "sqlite3_close"
+    fn timeout(db: u64, ms: i32) -> i32 = "sqlite3_busy_timeout"
+    fn exec(db: u64, @ptr query: [u8], cb: u64, arg: u64, message: u64) -> i32 = "sqlite3_exec"
+    fn prepare(db: u64, @ptr query: [u8], length: i32, mut stmt: u64, tail: u64) -> i32 = "sqlite3_prepare_v2"
+    fn step(stmt: u64) -> i32 = "sqlite3_step"
+    fn reset(stmt: u64) -> i32 = "sqlite3_reset"
+    fn finalize(stmt: u64) -> i32 = "sqlite3_finalize"
+    fn bind(stmt: u64, i: i32, @ptr data: [u8], size: i32, destructor: i64) -> i32 = "sqlite3_bind_text"
+    fn bind_int(stmt: u64, i: i32, value: i64) -> i32 = "sqlite3_bind_int64"
+    fn last_id(db: u64) -> i64 = "sqlite3_last_insert_rowid"
+    fn integer(stmt: u64, i: i32) -> i64 = "sqlite3_column_int64"
+    fn text(stmt: u64, i: i32) -> u64 = "sqlite3_column_text"
+    fn size(stmt: u64, i: i32) -> i32 = "sqlite3_column_bytes"
+    fn kind(stmt: u64, i: i32) -> i32 = "sqlite3_column_type"
+    fn count(stmt: u64) -> i32 = "sqlite3_column_count"
+    fn name(stmt: u64, i: i32) -> u64 = "sqlite3_column_name"
+}
+
+enum DbError { Query }
+
+priv fn terminated(text: str) -> Vec<u8> {
+    let bytes = std.bytes.of_str(text)
+    bytes.push(0)
+    bytes
+}
+
+fn database(path: str, flags: i32) -> u64 needs { Sql } fails { DbError } {
+    let db: u64 = 0
+    if Sql.open(terminated(path),mut db,flags,0) != 0 || Sql.timeout(db,5000) != 0 {
+        if db != 0 { let _ = Sql.close(db) }
+        fail .Query
+    }
+    db
+}
+
+fn exec(db: u64, query: str) needs { Sql } fails { DbError } {
+    if Sql.exec(db,terminated(query),0,0,0) != 0 { fail .Query }
+}
+
+fn prepare(db: u64, query: str) -> u64 needs { Sql } fails { DbError } {
+    let stmt: u64 = 0
+    if Sql.prepare(db,terminated(query),-1,mut stmt,0) != 0 || stmt == 0 { fail .Query }
+    stmt
+}
+
+fn next(stmt: u64) -> bool needs { Sql } fails { DbError } {
+    let rc = Sql.step(stmt)
+    if rc == 100 { return true }
+    if rc != 101 { fail .Query }
+    false
+}
+
+fn bind(stmt: u64, index: i32, value: str) needs { Sql } fails { DbError } {
+    if value.len() > 2147483647 || Sql.bind(stmt,index,terminated(value),value.len().to_i32(),-1) != 0 { fail .Query }
+}
+
+fn column(stmt: u64, i: i32) -> str needs { Sql, std.Unsafe } fails { DbError } {
+    if Sql.kind(stmt,i) == 5 { return "" }
+    let addr = Sql.text(stmt,i)
+    if addr == 0 { fail .Query }
+    let n = Sql.size(stmt,i)
+    let p = std.ffi.Ptr.from_raw<u8>(addr)
+    let bytes = Vec.with_capacity<u8>(n.to_u64())
+    for j in 0..n.to_u64() { bytes.push(p.read_at(j)) }
+    Vec.into_str_lossy(move bytes)
+}
+
+test "SQLite text, null, accents, literal quote" {
+    provide { std.Unsafe, Sql } {
+        let db = database(":memory:",6) catch { _ => 0 }
+        assert db != 0
+        defer { let _ = Sql.close(db) }
+        let stmt = prepare(db,"SELECT ?, NULL") catch { _ => 0 }
+        assert stmt != 0
+        defer { let _ = Sql.finalize(stmt) }
+        assert (try bind(stmt,1,"ação '")).is_ok()
+        assert (next(stmt) catch { _ => false })
+        assert (column(stmt,0) catch { _ => "" }) == "ação '"
+        assert (column(stmt,1) catch { _ => "x" }) == ""
+    }
+}

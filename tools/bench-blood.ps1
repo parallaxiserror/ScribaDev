@@ -47,13 +47,29 @@ public static class ScribaBenchMode {
     if(Test-Path "$($runs[0])/scriba_blood.dll"){throw 'Use uma referência C++ em diretório separado'}
     $fixture=(Resolve-Path tests/fixtures/reuniao_exemplo).Path
     $model=(Resolve-Path build/speech/ggml-tiny.bin).Path
+    $meetings="$($profile.FullName.Replace('\','/'))/meetings"
+    foreach($i in 1..100) {
+        $folder=New-Item -Type Directory -Path "$meetings/$i" -Force
+        '{"status":"done","title":"Reunião de projeto","started_at":"2026-07-09T10:00:00","duration_seconds":120}' | Set-Content "$folder/meta.json"
+        "# Reunião $i`n## Resumo`nAção pendente`n## Transcrição completa`nOlá!" | Set-Content "$folder/notas.md"
+    }
+    '{"start":1.15,"text":"Olá"}' | Set-Content "$meetings/1/mic.live.jsonl"
+    foreach($k in 0,1){
+        $dir=New-Item -Type Directory -Path "$profile/$k/ScribaDev" -Force
+        "[output]`nrecordings_dir = '$meetings'" | Set-Content "$dir/config.toml"
+    }
     $tasks=[ordered]@{
+        version=@('scribadev.exe','--version')
+        reindex100=@('scribadev.exe','reindex')
+        search100=@('scribadev.exe','search','reunião')
+        show=@('scribadev.exe','show','1','--transcript','--json')
+        live=@('scribadev.exe','live','--pasta',"$meetings/1",'--json')
         wav=@('scriba-wav.exe','inspect',"$fixture/mic.wav")
         gui=@('ScribaDevApp.exe','--check-runtime')
         doctor=@('scribadev.exe','doctor','--ui')
         speech=@('check-speech.exe',$fixture,$model)
     }
-    $wavText=$null
+    $outputs=@{}
     $data=foreach($task in $tasks.Keys){
         $command=$tasks[$task]
         for($i=0;$i -le $Rounds;++$i){
@@ -81,10 +97,12 @@ public static class ScribaBenchMode {
                     $timer.Stop()
                     if($p.ExitCode){throw "$task ($($p.ExitCode)) $($stderr.Result)"}
                     if($task -eq 'gui' -and ($stdout.Result + $stderr.Result) -notmatch 'UI OK'){throw 'A interface não iniciou'}
-                    if($task -eq 'wav'){
+                    if($task -in 'version','reindex100','search100','show','live','wav'){
                         $text=$stdout.Result.ReplaceLineEndings()
-                        if($null -ne $wavText -and $text -cne $wavText){throw 'Saída WAV divergente'}
-                        $wavText=$text
+                        if($outputs.ContainsKey($task) -and $text -cne $outputs[$task]){throw "Saída divergente em $task"}
+                        if($task -eq 'reindex100' -and $text -notmatch '100 reunião'){throw "Índice incompleto"}
+                        if($task -eq 'search100' -and $text -notmatch '20 resultado'){throw "Busca incompleta"}
+                        $outputs[$task]=$text
                     }
                     if($i){
                         [pscustomobject]@{

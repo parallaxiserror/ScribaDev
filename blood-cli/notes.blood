@@ -1,0 +1,181 @@
+namespace scriba_cli
+
+@derive(std.Json)
+struct Person { name: str, role: str }
+
+@derive(std.Json)
+struct Action { key: str, label: str, raw: str, state: str, text: str }
+
+@derive(std.Json)
+struct People { mentioned: Vec<str> = [], present: Vec<Person> = [] }
+
+struct Note {
+    summary: str = ""
+    body: str = ""
+    transcript: str = ""
+    participants: People = People {}
+    items: Vec<Action> = []
+}
+
+fn simple(s: str) -> str { std.text.join(s.split_whitespace()," ") }
+
+priv fn marker(text: str) -> bool {
+    let parts = text.split(":")
+    if parts.len() < 2 || parts.len() > 3 { return false }
+    for i in 0..parts.len() {
+        let p = parts[i].clone()
+        if p.len() < 1 || p.len() > 2 || (i > 0 && p.len() != 2) { return false }
+        for j in 0..p.len() { if !std.text.is_ascii_digit(p.byte(j)) { return false } }
+    }
+    true
+}
+
+// Match the persisted action identifiers in .actions.json. Hash the
+// normalized UTF-8 text after stripping Markdown and time markers.
+fn action_key(raw: str) -> str {
+    let data = Vec.new<u8>()
+    let i: u64 = 0
+    while i < raw.len() {
+        let b = raw.byte(i)
+        if b == 91 {
+            let end = raw.find_from("]",i) catch { _ => raw.len() }
+            if end < raw.len() && end-i <= 9 && marker(raw[i+1..end]) {
+                i = end+1
+                continue
+            }
+        } else if b != 93 && b != 42 && b != 96 { data.push(b) }
+        i += 1
+    }
+    let key = simple(Vec.into_str_lossy(move data).lower())
+    let digest = std.crypto.sha1(std.bytes.of_str(key))
+    std.enc.hex_str(digest[0..6])
+}
+
+priv fn label_text(s: str) -> str {
+    let t = s.trim()
+    let quotes = ["\"","'","“","”","‘","’"]
+    let again = true
+    while again {
+        again = false
+        for quote in quotes {
+            if t.starts_with(quote) {
+                t = t[quote.len()..t.len()].clone()
+                again = true
+            }
+            if t.ends_with(quote) {
+                t = t[0..t.len()-quote.len()].clone()
+                again = true
+            }
+        }
+    }
+    t
+}
+
+priv fn action(raw: str, states: [u8]) -> Action {
+    let key = action_key(raw)
+    let values = std.json.Cursor.new(states)
+    let state = values.str_or(key,"open") catch { _ => "open" }
+    if (values.bool_or(key,false) catch { _ => false }) { state = "done" }
+    if state != "done" && state != "dismissed" && state != "archived" { state = "open" }
+    let label = ""
+    let start: u64 = 0
+    if raw.starts_with("**[") {
+        let end = raw.find("]") catch { _ => raw.len() }
+        if end > 3 && end < raw.len() {
+            label = label_text(raw[3..end])
+            start = end+1
+            while start < raw.len() && start-end <= 2 && raw.byte(start) == 42 { start += 1 }
+        }
+    }
+    let text = raw[start..raw.len()].clone().replace("**","").trim()
+    Action { key, label, raw: raw.clone(), state, text }
+}
+
+priv fn person(item: str) -> Option<Person> {
+    if !item.starts_with("**") { return .None }
+    let end = item.find_from("**",2) catch { _ => return .None }
+    if end == 2 { return .None }
+    let name = item[2..end].clone().trim()
+    let role = item[end+2..item.len()].clone().trim()
+    for sep in ["—",":","–","-"] {
+        if role.starts_with(sep) {
+            role = role[sep.len()..role.len()].clone().trim()
+            break
+        }
+    }
+    if name.starts_with("Participante ") && name.ends_with(")") {
+        let open = name.find(" (") catch { _ => name.len() }
+        if open > 13 && open+3 < name.len() {
+            let digits = true
+            for i in 13..open { if !std.text.is_ascii_digit(name.byte(i)) { digits = false } }
+            if digits {
+                let actual = name[open+2..name.len()-1].clone()
+                if role.is_empty() { role = "presente" }
+                role = "$actual ($role)"
+                name = name[0..open].clone()
+            }
+        }
+    }
+    .Some(Person { name, role })
+}
+
+fn note(source: str, states: [u8]) -> Note {
+    let doc = source.replace("\r\n","\n")
+    let split = doc.find("## Transcrição completa") catch { _ => doc.len() }
+    let n = Note { summary: doc[0..split].clone().trim() }
+    let start: u64 = 0
+    if doc.starts_with("---\n") {
+        let close = doc.find_from("\n---\n",4) catch { _ => doc.len() }
+        if close < doc.len() { start = close+5 }
+    }
+    let cursor = start
+    let finish = doc.len()
+    let people = false
+    let actions = false
+    let mentioned = false
+    while cursor < doc.len() {
+        let eol = doc.find_from("\n",cursor) catch { _ => doc.len() }
+        let line = doc[cursor..eol].clone()
+        if line.starts_with("##") && line.len() > 2 && (line.byte(2) == 32 || line.byte(2) == 9) &&
+            line[2..line.len()].clone().trim_start().lower().starts_with("transcrição completa") {
+            finish = cursor
+            n.transcript = doc[eol..doc.len()].clone().trim()
+            break
+        }
+        cursor = eol+1
+        let s = line.trim()
+        if s.starts_with("## ") {
+            let title = simple(s[3..s.len()]).lower().replace("ê","e").replace("ç","c").replace("õ","o")
+            people = title.starts_with("participantes")
+            actions = title == "pendencia e acoes" || title == "pendencias e acoes"
+            mentioned = false
+        } else if people && (s.starts_with("###") || s.starts_with("**")) {
+            mentioned = s.lower().contains("mencionad")
+        } else if s.starts_with("- ") || s.starts_with("* ") || (people && (s.starts_with("-\t") || s.starts_with("*\t"))) {
+            let raw = s[2..s.len()].clone().trim()
+            if people {
+                if person(raw) is .Some(p) {
+                    if mentioned { n.participants.mentioned.push(p.name.clone()) }
+                    else { n.participants.present.push(p.clone()) }
+                }
+            } else if actions && !raw.is_empty() && !raw.lower().starts_with("nada identificad") {
+                n.items.push(action(raw,states))
+            }
+        }
+    }
+    n.body = doc[start..finish].clone().trim()
+    if n.body.ends_with("\n---") { n.body = n.body[0..n.body.len()-4].clone() }
+    n
+}
+
+test "front matter, participants, actions and transcript" {
+    let n = note("---\ntitulo: Azul\n---\n## Participantes\n- **Participante 1 (Ana)** — Dev\n### Mencionados\n* **Bia**\n## Pendências e ações\n- **[“Hoje”]** fazer [02:10]\n---\n## Transcrição completa\nOlá!\n",[])
+    assert n.participants.present.len() == 1
+    assert n.participants.present[0].name == "Participante 1"
+    assert n.participants.present[0].role == "Ana (Dev)"
+    assert n.participants.mentioned[0] == "Bia"
+    assert n.items.len() == 1 && n.items[0].label == "Hoje"
+    assert n.items[0].key == action_key("“hoje” fazer")
+    assert n.transcript == "Olá!" && !n.body.ends_with("---")
+    assert n.summary.starts_with("---\n") && n.body.starts_with("##")
+}

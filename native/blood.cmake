@@ -1,5 +1,5 @@
 # Experimental port. The default build remains the executable reference for
-# differential tests. No package downloads or mutable global installation.
+# differential tests. Only the CLI needs the locked Blood TOML package.
 option(SCRIBA_BLOOD "Compile the Blood implementation of the desktop core" OFF)
 if(NOT SCRIBA_BLOOD)
     return()
@@ -41,8 +41,8 @@ target_include_directories(scriba-blood INTERFACE "${blood_dir}")
 target_link_libraries(scriba-blood INTERFACE "${blood_lib}")
 if(WIN32)
     add_custom_target(stage-blood
-        COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:scribadev>"
-        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${blood_output}" "$<TARGET_FILE_DIR:scribadev>/"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:scriba_desktop>"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${blood_output}" "$<TARGET_FILE_DIR:scriba_desktop>/"
         VERBATIM)
     add_dependencies(stage-blood blood-build)
     add_dependencies(scriba-blood stage-blood)
@@ -59,8 +59,8 @@ add_custom_command(OUTPUT "${wave_cli}"
     DEPENDS ${blood_sources} "${BLOOD_EXECUTABLE}" "${blood_header}"
     WORKING_DIRECTORY "${blood_src}" VERBATIM)
 add_custom_target(scriba-wav ALL
-    COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:scribadev>"
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${wave_cli}" "$<TARGET_FILE_DIR:scribadev>/"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:scriba_desktop>"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${wave_cli}" "$<TARGET_FILE_DIR:scriba_desktop>/"
     DEPENDS "${wave_cli}" VERBATIM)
 target_link_libraries(scriba-speech PUBLIC scriba-blood)
 if(TARGET scriba-diarization)
@@ -70,7 +70,7 @@ endif()
 # for throughput. The two settings can be measured independently.
 option(SCRIBA_COMPACT_UI "Optimize UI code for size in the Blood build" ON)
 if(SCRIBA_COMPACT_UI)
-    foreach(t scriba_desktop scribadev)
+    foreach(t scriba_desktop)
         if(MSVC)
             target_compile_options(${t} PRIVATE "$<$<AND:$<CONFIG:Release>,$<COMPILE_LANGUAGE:CXX>>:/O1>")
         else()

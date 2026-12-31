@@ -1,0 +1,137 @@
+namespace scriba_cli
+
+// Ignore links and hidden children, just like the desktop directory iterator.
+// An unreadable subtree aborts before any attempt to replace the index.
+fn meeting_folders(root: str) -> Vec<str> needs { std.sys.Fs } fails { DbError } {
+    let pending: Vec<str> = [root.clone()]
+    let folders = Vec.new<str>()
+    while !pending.is_empty() {
+        let dir = pending.pop() catch { _ => fail .Query }
+        let children = std.sys.Fs.list(dir) catch { _ => fail .Query }
+        for child in children {
+            if child.hidden || child.name.starts_with(".") { continue }
+            if child.kind == .Dir {
+                pending.push(std.path.join_in(flavor(),dir,child.name))
+            } else if child.kind == .File && child.name == "meta.json" {
+                folders.push(dir.clone())
+            }
+        }
+    }
+    folders.sort()
+    folders
+}
+
+fn read_object(path: str) -> Vec<u8> needs { std.sys.Fs } fails { DbError } {
+    let bytes = std.sys.Fs.read(path) catch { _ => fail .Query }
+    let c = std.json.Cursor.new(bytes)
+    let kind = c.kind() catch { _ => fail .Query }
+    if kind != .Object { fail .Query }
+    c.skip_value() catch { _ => fail .Query }
+    if !c.at_end() { fail .Query }
+    bytes
+}
+
+fn local_now() -> str needs { std.sys.Clock } fails { DbError } {
+    let now = std.time.local(std.sys.Clock.wall()) catch { _ => fail .Query }
+    std.time.format_civil(now,"%FT%T")
+}
+
+fn save_row(s: u64, values: Vec<str>) needs { Sql } fails { DbError } {
+    let k: i32 = 0
+    for v in values {
+        k += 1
+        bind(s,k,v)?
+    }
+    if next(s)? || Sql.reset(s) != 0 { fail .Query }
+}
+
+struct Inserts { meeting: u64, person: u64, action: u64, fts: u64 }
+
+priv fn index_one(db: u64, insert: Inserts, folder: str) -> bool needs { Sql, std.sys.Fs, std.sys.Clock } fails { DbError } {
+    if exists(std.path.join(folder,".deleted")) { return false }
+    let data = read_object(std.path.join(folder,"meta.json"))?
+    let meta = std.json.Cursor.new(data)
+    let fields = std.json.Cursor.new(data)
+    if (fields.next_field() catch { _ => fail .Query }).is_none() { return false }
+    if (meta.bool_or("test",false) catch { _ => false }) { return false }
+    let md = std.path.join(folder,"notas.md")
+    let source = if exists(md) { std.sys.Fs.read_text(md) catch { _ => fail .Query } } else { "" }
+    let status = std.path.join(folder,".actions.json")
+    let states = if exists(status) { read_object(status)? } else { Vec.new<u8>() }
+    let n = note(source,states)
+    let duration = seconds(data)
+    let duration_text = "$duration"
+    let title = value(data,"title")
+    let client = value(data,"client")
+    save_row(insert.meeting,[folder.clone(),value(data,"started_at"),value(data,"ended_at"),duration_text,
+        value(data,"status"),title.clone(),client.clone(),value(data,"meeting_title"),value(data,"export_path"),local_now()?])?
+    let id = Sql.last_id(db)
+    let names = Vec.new<str>()
+    for p in n.participants.present {
+        names.push(p.name.clone())
+        save_row(insert.person,["$id",p.name.clone(),p.role.clone(),"present"])?
+    }
+    for m in n.participants.mentioned {
+        names.push(m.clone())
+        save_row(insert.person,["$id",m.clone(),"","mentioned"])?
+    }
+    let position: u64 = 0
+    for item in n.items {
+        save_row(insert.action,["$id",item.key.clone(),item.label.clone(),item.text.clone(),item.state.clone(),"$position"])?
+        position += 1
+    }
+    save_row(insert.fts,["$id",title,client,std.text.join(names," "),n.body.clone(),n.transcript.clone()])?
+    true
+}
+
+fn rebuild(db: u64, folders: Vec<str>) -> u64 needs { Sql, std.sys.Fs, std.sys.Clock } fails { DbError } {
+    exec(db,"PRAGMA foreign_keys=ON")?
+    exec(db,"BEGIN IMMEDIATE")?
+    // Any failed statement or file read propagates to the owner which closes
+    // the connection. SQLite rolls back the transaction on close.
+    if db_version(db)? != 3 { fail .Query }
+    let meeting = prepare(db,"INSERT INTO meetings(folder,started_at,ended_at,duration_s,status,title,client,meeting_title,export_path,indexed_at) VALUES(?,?,?,NULLIF(?,''),?,?,?,?,?,?)")?
+    defer { let _ = Sql.finalize(meeting) }
+    let person_stmt = prepare(db,"INSERT INTO participants(meeting_id,name,role,kind) VALUES(?,?,?,?)")?
+    defer { let _ = Sql.finalize(person_stmt) }
+    let actions = prepare(db,"INSERT INTO action_items(meeting_id,key,label,text,state,position) VALUES(?,?,?,?,?,?)")?
+    defer { let _ = Sql.finalize(actions) }
+    let fts = prepare(db,"INSERT INTO meetings_fts(rowid,title,client,participants,body,transcript) VALUES(?,?,?,?,?,?)")?
+    defer { let _ = Sql.finalize(fts) }
+    let statements = Inserts { meeting, person: person_stmt, action: actions, fts }
+    exec(db,"DELETE FROM meetings_fts; DELETE FROM meetings")?
+    let count: u64 = 0
+    for folder in folders {
+        if index_one(db,statements,folder)? { count += 1 }
+    }
+    exec(db,"COMMIT")?
+    count
+}
+
+fn reindex(dir: str, root: str) -> Output needs { Sql, std.sys.Fs, std.sys.Clock } fails { DbError } {
+    if !std.path.is_abs_in(flavor(),dir) || !std.path.is_abs_in(flavor(),root) { fail .Query }
+    let folders = meeting_folders(root)?
+    std.sys.Fs.make_dir_all(dir) catch { _ => fail .Query }
+    let db = database(std.path.join(dir,"index.db"),32774)?
+    defer { let _ = Sql.close(db) }
+    initialize(db)?
+    let count = rebuild(db,folders)?
+    Output { text: "índice reconstruído: $count reunião(ões) indexada(s)\n" }
+}
+
+test "index schema, quoted filters and participant order" {
+    provide { std.Unsafe, Sql } {
+        let db = database(":memory:",6) catch { _ => 0 }
+        assert db != 0
+        defer { let _ = Sql.close(db) }
+        assert (try initialize(db)).is_ok()
+        assert (try exec(db,"INSERT INTO meetings(id,folder,title,started_at,status,client,duration_s) VALUES(1,'d','Reunião','2026-07-09T10:00:00','done','A&B',120); INSERT INTO participants VALUES(1,'Ana',NULL,'present'); INSERT INTO meetings_fts(rowid,title) VALUES(1,'Reunião')")).is_ok()
+        let text = search(db,Search { terms: "\"reuniao\"", participant: "an" }) catch { _ => "" }
+        assert text == "2026-07-09 10:00  Reunião · A&B  [2 min]\n    presentes: Ana\n\n1 resultado(s)\n"
+        let none = search(db,Search { client: "' OR 1=1 --", json: true }) catch { _ => "" }
+        assert none == "[]\n"
+        assert (try exec(db,"PRAGMA user_version=999")).is_ok()
+        assert (try initialize(db)).is_err()
+        assert (db_version(db) catch { _ => 0 }) == 999
+    }
+}

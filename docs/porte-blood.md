@@ -2,6 +2,8 @@
 
 A branch `port/blood` parte de `cef122f`, depois do lançamento v1.5. A compilação padrão sem `SCRIBA_BLOOD` continua disponível para comparar o comportamento. A interface ainda usa Qt 6. Nenhuma alteração deste experimento foi publicada na v1.5.
 
+A [segunda etapa do porte](blood/cli.md) inclui a CLI independente, a validação das 376 capturas em quatro temas e os novos benchmarks. As medições ao fim deste documento são o histórico da primeira etapa.
+
 ## O que roda em Blood
 
 | Parte | Implementação usada no build experimental |
@@ -13,7 +15,7 @@ A branch `port/blood` parte de `cef122f`, depois do lançamento v1.5. A compila�
 | Chamadas, modelos e horas | [Transições](../blood/calls.blood), [recomendação por hardware, limites de threads e beam](../blood/hardware.blood), [arredondamento e sugestão de horários](../blood/hours.blood). |
 | Integração | [CMake](../native/blood.cmake) gera o cabeçalho C da mesma revisão que produz a biblioteca. O código de integração verifica o erro da última chamada no próprio thread. |
 
-Continuam em C++ a criação de janelas e controles, os atalhos, a bandeja, a configuração, a maior parte dos comandos de `scribadev`, os bancos SQLite, busca, relatórios, exportações, integração com serviços, captura de áudio do sistema, coordenação dos motores e o iniciador do macOS. O TinyASR continua como plugin opcional. O Whisper Tiny só aparece nos testes de inferência. A referência de produção continua a recomendar modelos conforme o hardware.
+A [CLI em Blood](../blood-cli/main.blood) implementa versão, ajuda, busca, exibição, reconstrução do índice, leitura de transcrição ao vivo e listagem de horas nos [casos documentados](blood/cli.md). O iniciador do macOS foi migrado no código e aguarda validação no Mac. Continuam em C++ as janelas, controles, atalhos, bandeja, edição de configurações, gravação de horas, relatórios, exportações, integrações, captura do sistema e coordenação dos motores. O TinyASR continua como plugin opcional. O Whisper Tiny só aparece nos testes de inferência. A referência de produção continua a recomendar modelos conforme o hardware.
 
 ## Portes pesquisados
 
@@ -62,9 +64,9 @@ foreach ($mode in 'cpp','port') {
 ./tools/bench-blood.ps1 -Reference build/cpp -Candidate build/port -Rounds 5
 ```
 
-Para separar o efeito das opções do compilador C++ no build Blood, use `-DSCRIBA_COMPACT_UI=OFF` em outro diretório. O modo compacto usa `/O1` na interface e no executável de linha de comando no Windows. Os motores de áudio e de inferência mantêm a otimização de velocidade. O aplicativo de referência usa `/O2`.
+Para separar o efeito das opções do compilador C++ no build Blood, use `-DSCRIBA_COMPACT_UI=OFF` em outro diretório. O modo compacto usa `/O1` na interface no Windows. A nova CLI Blood usa `--opt z`. Os motores de áudio e de inferência mantêm a otimização de velocidade. O aplicativo de referência usa `/O2`.
 
-## Medições no Windows x64
+## Histórico da primeira etapa no Windows x64
 
 Windows 11, Qt 6.11.3, Ninja, seis tarefas, CPU, modo Release, SDKs locais. A referência é o checkout limpo de `cef122f` anterior às edições. O candidato é o build híbrido com interface compacta. Os motores são os mesmos. A suíte CTest passou em 16/16 e 20/20, respectivamente. Os quatro testes adicionais cobrem a comparação C++/Blood, reparo em arquivo, testes Blood do núcleo e caminho do iniciador.
 
@@ -112,4 +114,4 @@ A melhoria inclui especializações algorítmicas. Em 44,1 kHz o código usa a r
 
 Das 47 capturas do tema Claude, 46 PNGs foram idênticos. A captura `settings-5.png` exibe o caminho variável do perfil temporário na aba Pastas. A comparação usa o desktop C++ atual como referência. Não cobre os demais temas ou uma reunião real. A validação foi local em Windows x64 CPU. macOS ARM64, Metal, CUDA, o plugin opcional, permissões de microfone e chamadas reais ficaram sem execução neste experimento. A integração do macOS ainda precisa de compilação e teste no próprio sistema.
 
-O próximo trabalho de migração inclui a CLI principal e os contratos SQLite, o gerenciamento de sessões e a camada de apresentação. As dependências de maior impacto em tamanho e RAM são o Qt e os motores de inferência. Qualquer tentativa de substituir a interface deve ser comparada com as mesmas capturas e os fluxos de teclado, acessibilidade, bandeja e permissões em ambas as plataformas.
+A etapa seguinte iniciou a migração da CLI e dos contratos SQLite. O gerenciamento de sessões e a camada de apresentação continuam pendentes. As dependências de maior impacto em tamanho e RAM são o Qt e os motores de inferência. Qualquer tentativa de substituir a interface deve ser comparada com as mesmas capturas e os fluxos de teclado, acessibilidade, bandeja e permissões em ambas as plataformas.

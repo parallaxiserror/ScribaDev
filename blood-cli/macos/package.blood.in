@@ -1,0 +1,10 @@
+Package {
+    name: "scriba_cli"
+    version: "@app_version@"
+    deps: [Dep { name: "toml", source: .Blood }]
+    ffi: Ffi {
+        symbols: ["sqlite3_*","_NSGetArgc","_NSGetArgv","_NSGetExecutablePath","realpath",
+            "dlopen","dlsym","@indirect","fflush"]
+        macos: Link { libs: ["sqlite3"] }
+    }
+}

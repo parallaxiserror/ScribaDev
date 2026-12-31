@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [port/blood]
-    paths: ['blood/**', 'native/**', 'tools/**', '.github/workflows/blood.yml']
+    paths: ['blood/**', 'blood-cli/**', 'native/**', 'tools/**', '.github/workflows/blood.yml']
 permissions:
   contents: read
 jobs:
@@ -23,6 +23,11 @@ jobs:
         run: |
           Get-Content build/blood-bin.txt | Add-Content -LiteralPath $env:GITHUB_PATH
       - run: blood --version
+      - name: Build and test the standalone Blood CLI before installing Qt
+        run: |
+          cmake -S blood-cli -B build/cli-only
+          cmake --build build/cli-only --config Release
+          ctest --test-dir build/cli-only -C Release --output-on-failure
       - run: cmake -P tools/qt-sdk.cmake
       - run: cmake -DSCRIBA_SPEECH_TESTS=ON -P tools/speech_model.cmake
       - if: runner.os == 'Windows'

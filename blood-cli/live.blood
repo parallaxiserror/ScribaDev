@@ -1,0 +1,201 @@
+namespace scriba_cli
+
+struct LiveRow { start: f64, text: str, who: str }
+struct LiveQuery { folder: str = "", duration: str = "", window: f64 = -1.0, json: bool = false }
+
+fn window_seconds(raw: str) -> f64 {
+    if raw.is_empty() { return -1.0 }
+    let end = raw.len()
+    let factor: f64 = 60.0
+    if raw.ends_with("h") { factor = 3600.0
+        end -= 1
+    } else if raw.ends_with("s") { factor = 1.0
+        end -= 1
+    } else if raw.ends_with("m") { end -= 1 }
+    let dot = false
+    for i in 0..end {
+        if std.text.is_ascii_digit(raw.byte(i)) { continue }
+        if dot || i == 0 || i + 1 == end || (raw.byte(i) != 44 && raw.byte(i) != 46) { return -1.0 }
+        dot = true
+    }
+    let number = std.num.parse_f64(raw[0..end].clone().replace(",",".")) catch { _ => return -1.0 }
+    let seconds = number * factor
+    if !seconds.is_finite() || seconds > 9007199254740991.0 { return -1.0 }
+    seconds
+}
+
+fn live_rows(mut rows: Vec<LiveRow>, bytes: [u8], who: str) {
+    let from: u64 = 0
+    for i in 0..bytes.len() {
+        if bytes[i] != 10 { continue }
+        let line = std.json.Cursor.new(bytes[from..i])
+        from = i + 1
+        let check = line
+        check.skip_value() catch { _ => continue }
+        if !check.at_end() { continue }
+        let start = line.f64_or("start",-1.0) catch { _ => continue }
+        if start < 0.0 || start > 10000000000.0 { continue }
+        let text = line.str_or("text","") catch { _ => continue }
+        if !text.trim().is_empty() {
+            rows.push(LiveRow { start, text: text.trim(), who: who.clone() })
+        }
+    }
+}
+
+fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+fn clock_text(ms: i64) -> str {
+    let t = ((ms / 1000) % 86400 + 86400) % 86400
+    let h = two(t / 3600)
+    let m = two(t / 60 % 60)
+    let s = two(t % 60)
+    "$h:$m:$s"
+}
+
+struct Origin { display_ms: i64, utc_ms: i64 }
+
+fn origin_time(started: str) -> Option<Origin> needs { std.sys.Clock } {
+    if started.len() < 19 { return .None }
+    let local = std.time.parse_rfc3339("${started[0..19]}Z") catch { _ => return .None }
+    let base = local.ns / 1000000
+    let stamp = std.time.parse_rfc3339(started) catch { _ => {
+        let civil = std.time.parse_rfc3339("${started}Z") catch { _ => return .None }
+        let offset = std.sys.Clock.zone_offset(civil) catch { _ => return .None }
+        return .Some(Origin { display_ms: civil.ns / 1000000, utc_ms: civil.ns / 1000000 - 1000 * offset })
+    } }
+    let utc_ms = stamp.ns / 1000000
+    .Some(Origin { display_ms: base + (utc_ms % 1000 + 1000) % 1000, utc_ms })
+}
+
+fn live_output(q: LiveQuery, rows: Vec<LiveRow>, meta: [u8]) -> Output needs { std.sys.Clock } {
+    let folder = q.folder.clone()
+    let status = value(meta,"status")
+    let active = status == "recording"
+    let started = value(meta,"started_at")
+    let origin = origin_time(started)
+    let title = value(meta,"title")
+    if title.is_empty() { title = value(meta,"meeting_title") }
+    let elapsed = if rows.is_empty() { 0.0 } else { rows[rows.len()-1].start }
+    if active {
+        if origin is .Some(time) {
+            elapsed = (std.sys.Clock.wall().ns / 1000000 - time.utc_ms).to_f64() / 1000.0
+            if elapsed < 0.0 { elapsed = 0.0 }
+        }
+    }
+    let lines = Vec.new<str>()
+    for row in rows {
+        if q.window >= 0.0 && row.start < elapsed - q.window { continue }
+        let at = ""
+        if origin is .Some(time) { at = clock_text(time.display_ms + (row.start*1000.0 + 0.5).to_i64()) }
+        if q.json {
+            let stamp = if at.is_empty() { "null" } else { std.json.encode(at) }
+            let tenths = (row.start * 10.0 + 0.5).to_i64()
+            let offset = if tenths % 10 == 0 { std.json.encode(tenths / 10) } else { std.json.encode(tenths.to_f64() / 10.0) }
+            let text = std.json.encode(row.text)
+            let who = std.json.encode(row.who)
+            lines.push("{\"at\":$stamp,\"offset_s\":$offset,\"text\":$text,\"who\":$who}")
+        } else {
+            if at.is_empty() { at = "+${two(row.start.to_i64()/60)}:${two(row.start.to_i64()%60)}" }
+            lines.push("[$at] ${row.who}: ${row.text}")
+        }
+    }
+    if q.json {
+        let out = "{\"elapsed_s\":${(elapsed+0.5).to_i64()}"
+        out.push(",\"folder\":")
+        out.push(std.json.encode(folder))
+        out.push(",\"lines\":[")
+        out.push(std.text.join(lines,","))
+        out.push("]")
+        out.push(",\"recording\":")
+        out.push(std.json.encode(active))
+        out.push(",\"started_at\":")
+        out.push(std.json.encode(started))
+        out.push(",\"status\":")
+        out.push(std.json.encode(status))
+        out.push(",\"title\":")
+        out.push(std.json.encode(title))
+        out.push(",\"window_s\":")
+        out.push((if q.window < 0.0 { "null" } else { std.json.encode((q.window+0.5).to_i64()) }))
+        out.push("}\n")
+        return Output { text: out }
+    }
+    if lines.is_empty() {
+        lines.push(if q.window < 0.0 { "(ninguém falou nada ainda)" } else { "(ninguém falou nada ainda nesse intervalo)" })
+    }
+    if title.is_empty() { title = std.path.file_name_in(flavor(),folder) catch { _ => "" } }
+    let label = if active { "gravando" } else { status }
+    let minutes = (elapsed/60.0).to_i64()
+    let header = "$title · $label · $minutes min"
+    if q.window >= 0.0 { header.push(" · últimos ${q.duration}") }
+    Output { text: "$header\n${std.text.join(lines,"\n")}\n" }
+}
+
+fn live_command(args: Vec<str>) -> Option<Output> needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.FsSys } {
+    let q = LiveQuery {}
+    let i: u64 = 1
+    while i < args.len() {
+        let token = args[i].clone()
+        i += 1
+        if token == "--json" { q.json = true
+            continue
+        }
+        if token == "--help" { return .Some(Output { text: "scribadev live [--desde 10m|90s|1h] [--pasta PASTA] [--json]\n" }) }
+        let eq = token.find("=") catch { _ => token.len() }
+        let key = token[0..eq].clone()
+        if key != "--pasta" && key != "--desde" { return .Some(Output { text: "Opção inválida: $token\n", code: 2 }) }
+        let arg = ""
+        if eq < token.len() { arg = token[eq+1..token.len()].clone() }
+        else if i < args.len() { arg = args[i].clone()
+            i += 1
+        }
+        if arg.is_empty() || arg.starts_with("--") { return .Some(Output { text: "Falta o valor de $key\n", code: 2 }) }
+        if key == "--pasta" { q.folder = arg.clone() }
+        else {
+            q.duration = std.text.ascii_lower_str(arg.trim())
+            q.window = window_seconds(q.duration)
+            if q.window <= 0.0 { return .Some(Output { text: "Duração inválida em --desde. Use 10m, 90s ou 1h.\n", code: 2 }) }
+        }
+    }
+    let dir = profile()
+    let cfg = config(dir) catch { _ => return .None }
+    let live = false
+    if cfg.get_table("whisper") is .Some(table) {
+        live = table.get_bool("live") ?? false
+        if (table.get_bool("vocab_fix") ?? true) && !(table.get_str("hotwords") ?? "").trim().is_empty() { return .None }
+    }
+    if q.folder.is_empty() {
+        let root = recordings(dir,cfg) catch { _ => return .None }
+        let folders = meeting_folders(root) catch { _ => [] }
+        let latest = ""
+        for path in folders {
+            let data = read_or_empty(std.path.join(path,"meta.json"))
+            let start = value(data,"started_at")
+            if value(data,"status") == "recording" && (q.folder.is_empty() || start > latest) {
+                latest = start.clone()
+                q.folder = path.replace("\\","/")
+            }
+        }
+        if q.folder.is_empty() { return .Some(Output { text: "Nenhuma call sendo gravada agora.\n", code: 1 }) }
+    }
+    let folder = q.folder.clone()
+    if !valid_dir(folder) { return .Some(Output { text: "Pasta de gravação não encontrada: $folder\n", code: 2 }) }
+    let mic = std.path.join(folder,"mic.live.jsonl")
+    let loopback = std.path.join(folder,"loopback.live.jsonl")
+    if !exists(mic) && !exists(loopback) {
+        let msg = if live { "A transcrição ao vivo ainda não começou." } else { "Ative Transcrever ao vivo em Configurações > Transcrição." }
+        return .Some(Output { text: "$msg\n", code: 3 })
+    }
+    let rows = Vec.new<LiveRow>()
+    live_rows(mut rows,read_or_empty(mic),"Você")
+    live_rows(mut rows,read_or_empty(loopback),"Outros")
+    rows.sort_by(|a,b| if a.start < b.start { .Less } else if a.start > b.start { .Greater } else { .Equal })
+    .Some(live_output(q,rows,read_or_empty(std.path.join(folder,"meta.json"))))
+}
+
+test "live time windows and midnight" {
+    assert window_seconds("1,5h") == 5400.0
+    assert window_seconds("2") == 120.0
+    assert window_seconds("3s") == 3.0
+    assert window_seconds("1e3") < 0.0
+    assert clock_text(86401234) == "00:00:01"
+}

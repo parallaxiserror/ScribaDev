@@ -1,0 +1,33 @@
+namespace scriba_cli
+
+fn config(dir: str) -> toml.Value needs { std.sys.Fs } fails { DbError } {
+    let path = std.path.join(dir,"config.toml")
+    let present = std.sys.Fs.exists(path) catch { _ => fail .Query }
+    let data = if present { std.sys.Fs.read_text(path) catch { _ => fail .Query } } else { "" }
+    toml.parse(data) catch { _ => fail .Query }
+}
+
+fn recordings(dir: str, cfg: toml.Value) -> str needs { std.sys.Env, std.sys.FsSys } fails { DbError } {
+    let root = if flavor() == .Windows { "C:/temp/scribadev/gravacoes" } else { std.path.join(dir,"gravacoes") }
+    if cfg.get_table("output") is .Some(table) {
+        if table.get_str("recordings_dir") is .Some(p) {
+            let path = p.trim()
+            if path.starts_with("~/") {
+                let .Some(home) = std.sys.Env.var_non_empty(if flavor() == .Windows { "USERPROFILE" } else { "HOME" }) else { fail .Query }
+                root = std.path.join(home,path[2..path.len()].clone())
+            } else if !path.is_empty() { root = path.clone() }
+        }
+    }
+    clean_folder(root)
+}
+
+fn reindex_command() -> Option<Output> needs { Sql, std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Clock } {
+    let dir = profile()
+    let cfg = config(dir) catch { _ => return .None }
+    let root = recordings(dir,cfg) catch { _ => return .None }
+    if !valid_dir(root) { return .Some(Output { text: "erro: Pasta de gravações indisponível\n", code: 2 }) }
+    let result = reindex(dir,root) catch { _ =>
+        return .Some(Output { text: "erro: falha ao reconstruir o índice de reuniões\n", code: 2 })
+    }
+    .Some(result)
+}

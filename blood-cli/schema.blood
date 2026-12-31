@@ -1,0 +1,17 @@
+namespace scriba_cli
+
+fn schema() -> str {
+    let sql = ""
+    sql.push("CREATE TABLE IF NOT EXISTS meetings ( id INTEGER PRIMARY KEY, folder TEXT UNIQUE NOT NULL, started_at TEXT, ended_at TEXT, duration_s INTEGER, status TEXT, title TEXT, client TEXT, meeting_title TEXT, export_path TEXT, indexed_at TEXT );")
+    sql.push("CREATE INDEX IF NOT EXISTS ix_meetings_started ON meetings(started_at);")
+    sql.push("CREATE INDEX IF NOT EXISTS ix_meetings_client ON meetings(client);")
+    sql.push("CREATE TABLE IF NOT EXISTS participants ( meeting_id INTEGER NOT NULL REFERENCES meetings(id) ON DELETE CASCADE, name TEXT NOT NULL, role TEXT, kind TEXT );")
+    sql.push("CREATE INDEX IF NOT EXISTS ix_part_name ON participants(name);")
+    sql.push("CREATE INDEX IF NOT EXISTS ix_part_meeting ON participants(meeting_id);")
+    sql.push("CREATE TABLE IF NOT EXISTS action_items ( meeting_id INTEGER NOT NULL REFERENCES meetings(id) ON DELETE CASCADE, key TEXT NOT NULL, label TEXT, text TEXT, state TEXT NOT NULL DEFAULT 'open', position INTEGER );")
+    sql.push("CREATE INDEX IF NOT EXISTS ix_action_meeting ON action_items(meeting_id);")
+    sql.push("CREATE INDEX IF NOT EXISTS ix_action_state ON action_items(state);")
+    sql.push("CREATE VIRTUAL TABLE IF NOT EXISTS meetings_fts USING fts5(title, client, participants, body, transcript);")
+    sql.push("PRAGMA user_version=3;")
+    sql
+}

@@ -1,0 +1,228 @@
+namespace scriba_cli
+
+struct Search {
+    terms: str = ""
+    participant: str = ""
+    client: str = ""
+    since: str = ""
+    until: str = ""
+    status: str = "done"
+    limit: i64 = 20
+    json: bool = false
+}
+
+fn parse_search(args: Vec<str>) -> Option<Search> {
+    let q = Search {}
+    let i: u64 = 1
+    let positional = false
+    let ended = false
+    while i < args.len() {
+        let token = args[i].clone()
+        i += 1
+        if positional || !token.starts_with("-") || token == "-" {
+            if ended { return .None }
+            for word in token.split_whitespace() {
+                if !q.terms.is_empty() { q.terms.push(" ") }
+                q.terms.push("\"")
+                q.terms.push(word.replace("\"","\"\""))
+                q.terms.push("\"")
+            }
+            continue
+        }
+        if token == "--" { positional = true
+            continue
+        }
+        if !q.terms.is_empty() { ended = true }
+        if token == "--json" { q.json = true
+            continue
+        }
+        let equal = token.find("=") catch { _ => token.len() }
+        let key = token[0..equal].clone()
+        let value = ""
+        if equal < token.len() {
+            value = token[equal+1..token.len()].clone()
+        } else {
+            if i == args.len() { return .None }
+            value = args[i].clone()
+            i += 1
+            if value.len() > 1 && value.starts_with("-") && key != "--limit" { return .None }
+        }
+        if key == "-p" || key == "--participant" { q.participant = value }
+        else if key == "-c" || key == "--client" { q.client = value }
+        else if key == "--since" { q.since = value }
+        else if key == "--until" { q.until = value }
+        else if key == "--status" { q.status = value }
+        else if key == "--limit" {
+            if value.starts_with("+") { return .None }
+            q.limit = std.num.parse_i64(value) catch { _ => return .None }
+        } else { return .None }
+    }
+    .Some(q)
+}
+
+struct Query {
+    sql: str = "SELECT m.*"
+    args: Vec<str> = []
+}
+
+priv fn where_arg(mut p: Query, clause: str, value: str) {
+    p.sql.push(if p.args.is_empty() { " WHERE " } else { " AND " })
+    p.sql.push(clause)
+    p.args.push(value.clone())
+}
+
+fn query_for(q: Search) -> Query {
+    let p = Query {}
+    if !q.terms.is_empty() && q.json {
+        p.sql.push(", snippet(meetings_fts, -1, '«', '»', ' … ', 14) AS snippet")
+    }
+    p.sql.push(" FROM meetings m")
+    if !q.terms.is_empty() {
+        p.sql.push(" JOIN meetings_fts ON meetings_fts.rowid = m.id")
+        where_arg(mut p,"meetings_fts MATCH ?",q.terms)
+    }
+    if !q.participant.is_empty() {
+        where_arg(mut p,"m.id IN (SELECT meeting_id FROM participants WHERE name LIKE ?)","%${q.participant}%")
+    }
+    if !q.client.is_empty() { where_arg(mut p,"m.client LIKE ?","%${q.client}%") }
+    if !q.since.is_empty() { where_arg(mut p,"m.started_at >= ?",q.since) }
+    if !q.until.is_empty() {
+        let end = if q.until.len() == 10 { "${q.until}T23:59:59" } else { q.until.clone() }
+        where_arg(mut p,"m.started_at <= ?",end)
+    }
+    if !q.status.is_empty() { where_arg(mut p,"m.status = ?",q.status) }
+    p.sql.push(" ORDER BY m.started_at DESC LIMIT ?")
+    p
+}
+
+priv fn db_version(db: u64) -> i64 needs { Sql } fails { DbError } {
+    let s = prepare(db,"PRAGMA user_version")?
+    defer { let _ = Sql.finalize(s) }
+    if !next(s)? { fail .Query }
+    Sql.integer(s,0)
+}
+
+fn initialize(db: u64) needs { Sql } fails { DbError } {
+    let v = db_version(db)?
+    if v == 3 { return }
+    if v != 0 { fail .Query }
+    exec(db,"BEGIN IMMEDIATE")?
+    // Re-read under the writer lock. Never migrate an unknown schema.
+    let version = db_version(db)?
+    if version == 0 { exec(db,schema())? }
+    else if version != 3 { fail .Query }
+    exec(db,"COMMIT")?
+}
+
+priv fn fields(mut out: str, stmt: u64, indent: str) needs { Sql, std.Unsafe } fails { DbError } {
+    for i in 0..Sql.count(stmt) {
+        if i != 0 { out.push(if indent.is_empty() { "," } else { ",\n" }) }
+        let address = Sql.name(stmt,i)
+        if address == 0 { fail .Query }
+        let ptr = std.ffi.Ptr.from_raw<u8>(address)
+        let raw = Vec.new<u8>()
+        let pos: u64 = 0
+        while ptr.read_at(pos) != 0 {
+            raw.push(ptr.read_at(pos))
+            pos += 1
+        }
+        out.push(indent)
+        out.push(std.json.encode(Vec.into_str_lossy(move raw)))
+        out.push(if indent.is_empty() { ":" } else { ": " })
+        let kind = Sql.kind(stmt,i)
+        if kind == 5 { out.push("null") }
+        else if kind == 1 || kind == 2 { out.push(column(stmt,i)?) }
+        else { out.push(std.json.encode(column(stmt,i)?)) }
+    }
+}
+
+priv fn summary(mut out: str, row: u64) needs { Sql, std.Unsafe } fails { DbError } {
+    let date = column(row,2)?
+    let end = date.floor_char_boundary(std.num.min(16,date.len()))
+    let stamp = if end == 0 { "?" } else { date[0..end].clone().replace("T"," ") }
+    let title = column(row,6)?
+    let client = column(row,7)?
+    let minutes = Sql.integer(row,4) / 60
+    out.push(stamp)
+    out.push(std.text.repeat(" ",18-stamp.len()))
+    out.push(if title.is_empty() { "(sem título)" } else { title.clone() })
+    if !client.is_empty() { out.push(" · $client") }
+    if minutes != 0 { out.push("  [$minutes min]") }
+    out.push("\n")
+}
+
+fn search(db: u64, q: Search) -> str needs { Sql, std.Unsafe } fails { DbError } {
+    let p = query_for(q)
+    let row = prepare(db,p.sql)?
+    defer { let _ = Sql.finalize(row) }
+    let index: i32 = 1
+    for v in p.args {
+        bind(row,index,v)?
+        index += 1
+    }
+    if Sql.bind_int(row,index,q.limit) != 0 { fail .Query }
+    let people = prepare(db,"SELECT name, role, kind FROM participants WHERE meeting_id = ? ORDER BY kind, name")?
+    defer { let _ = Sql.finalize(people) }
+    let out = ""
+    let count: u64 = 0
+    while next(row)? {
+        if q.json {
+            out.push(if count == 0 { "[\n" } else { ",\n" })
+            out.push("  {\n")
+            fields(mut out,row,"    ")?
+            out.push(",\n    \"participants\": [")
+        } else { summary(mut out,row)? }
+        count += 1
+        if Sql.bind_int(people,1,Sql.integer(row,0)) != 0 { fail .Query }
+        let first = true
+        while next(people)? {
+            if q.json {
+                out.push(if first { "\n" } else { ",\n" })
+                out.push("      {\n")
+                fields(mut out,people,"        ")?
+                out.push("\n      }")
+            } else {
+                if column(people,2)? != "present" { continue }
+                out.push(if first { "    presentes: " } else { ", " })
+                out.push(column(people,0)?)
+            }
+            first = false
+        }
+        if Sql.reset(people) != 0 { fail .Query }
+        if q.json {
+            if !first { out.push("\n    ") }
+            out.push("]\n  }")
+        } else {
+            if !first { out.push("\n") }
+            let path = column(row,9)?
+            if !path.is_empty() { out.push("    $path\n") }
+        }
+    }
+    if count == 0 { return if q.json { "[]\n" } else { "nenhuma reunião encontrada.\n" } }
+    out.push(if q.json { "\n]\n" } else { "\n$count resultado(s)\n" })
+    out
+}
+
+fn find_meetings(dir: str, q: Search) -> str needs { Sql, std.Unsafe, std.sys.Fs } fails { DbError } {
+    if !std.path.is_abs_in(flavor(),dir) { fail .Query }
+    std.sys.Fs.make_dir_all(std.path.join(dir,"logs")) catch { _ => fail .Query }
+    let db = database(std.path.join(dir,"index.db"),32774)?
+    defer { let _ = Sql.close(db) }
+    initialize(db)?
+    search(db,q)?
+}
+
+test "FTS terms, date range, filters and invalid options" {
+    let q = parse_search(["search","--until=2026-01-01","--participant","X'","--json","OR","a\"b"])
+    assert q.is_some()
+    if q is .Some(s) {
+        let plan = query_for(s)
+        assert plan.args[0] == "\"OR\" \"a\"\"b\""
+        assert plan.args[1] == "%X'%"
+        assert plan.args[2] == "2026-01-01T23:59:59"
+        assert plan.sql.contains("snippet(")
+    }
+    assert parse_search(["search","--limit=123junk"]).is_none()
+    assert parse_search(["search","--client"]).is_none()
+    assert parse_search(["search","--invalid"]).is_none()
+}

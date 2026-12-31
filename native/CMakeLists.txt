@@ -31,15 +31,43 @@ if(WIN32)
 elseif(APPLE)
     target_link_libraries(scriba_desktop PRIVATE SQLite::SQLite3 "-framework Security" "-framework ApplicationServices" "-framework Carbon")
 endif()
-add_executable(scribadev launcher.cpp)
 include(blood.cmake)
-set(launchers scribadev)
+set(launchers)
+if(SCRIBA_BLOOD)
+    add_subdirectory("../blood-cli" "${CMAKE_CURRENT_BINARY_DIR}/cli")
+    set(cli_target stage-cli)
+    set(cli_binary "$<TARGET_FILE_DIR:scriba_desktop>/scribadev${CMAKE_EXECUTABLE_SUFFIX}")
+    add_custom_target(stage-cli ALL
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:scriba_desktop>"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${blood_cli_binary}" "${cli_binary}"
+        VERBATIM)
+    add_dependencies(stage-cli blood-cli)
+else()
+    add_executable(scribadev launcher.cpp)
+    set(cli_target scribadev)
+    set(cli_binary "$<TARGET_FILE:scribadev>")
+    list(APPEND launchers scribadev)
+endif()
 if(WIN32 AND SCRIBA_BLOOD)
-    set(resources "$<TARGET_FILE_DIR:scribadev>")
+    set(resources "$<TARGET_FILE_DIR:scriba_desktop>")
     set(app_command "${resources}/ScribaDevApp.exe")
     scriba_windows_gui()
+elseif(APPLE AND SCRIBA_BLOOD)
+    # Both entry points use the same launcher. Invoked without arguments it
+    # loads the desktop module from Contents/Frameworks via an absolute path.
+    set(bundle_dir "${CMAKE_CURRENT_BINARY_DIR}/ScribaDevApp.app/Contents")
+    set(app_command "${bundle_dir}/MacOS/ScribaDevApp")
+    set(resources "${bundle_dir}/Resources")
+    configure_file(Info.plist.in "${bundle_dir}/Info.plist")
+    add_custom_target(ScribaDevApp ALL
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${bundle_dir}/MacOS" "${resources}"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${blood_cli_binary}" "${app_command}"
+        VERBATIM)
 else()
     add_executable(ScribaDevApp WIN32 MACOSX_BUNDLE launcher.cpp)
+    if(APPLE)
+        set(bundle_dir "$<TARGET_BUNDLE_CONTENT_DIR:ScribaDevApp>")
+    endif()
     list(APPEND launchers ScribaDevApp)
     set(resources "$<TARGET_FILE_DIR:ScribaDevApp>")
     set(app_command "$<TARGET_FILE:ScribaDevApp>")
@@ -63,9 +91,9 @@ foreach(bin IN LISTS launchers)
 endforeach()
 if(BUILD_TESTING)
     if(APPLE)
-        set(public_cli "$<TARGET_FILE_DIR:ScribaDevApp>/scribadev")
+        set(public_cli "${bundle_dir}/MacOS/scribadev")
     else()
-        set(public_cli "$<TARGET_FILE:scribadev>")
+        set(public_cli "${cli_binary}")
     endif()
     if(EXISTS "${SCRIBA_TEST_MODEL}")
         add_test(NAME recording-flow COMMAND ${CMAKE_COMMAND} "-Dcli=${public_cli}" "-Ddiarization=$<TARGET_EXISTS:scriba-diarization>" -P "${CMAKE_CURRENT_SOURCE_DIR}/../tools/native-flow.cmake")
@@ -89,17 +117,19 @@ endif()
 if(MSVC AND NOT SCRIBA_BLOOD)
     target_link_options(ScribaDevApp PRIVATE /ENTRY:wmainCRTStartup)
 endif()
-add_dependencies(ScribaDevApp scriba_desktop scribadev)
+add_dependencies(ScribaDevApp scriba_desktop ${cli_target})
 if(APPLE)
     set_target_properties(scriba_desktop PROPERTIES BUILD_RPATH "@loader_path" INSTALL_RPATH "@loader_path")
-    target_link_libraries(ScribaDevApp PRIVATE scriba_desktop Qt6::Widgets Qt6::Network Qt6::Svg)
-    set_target_properties(ScribaDevApp PROPERTIES BUILD_RPATH "@executable_path/../Frameworks")
-    set(resources "$<TARGET_BUNDLE_CONTENT_DIR:ScribaDevApp>/Resources")
-    set_target_properties(ScribaDevApp PROPERTIES MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/Info.plist.in")
+    if(NOT SCRIBA_BLOOD)
+        target_link_libraries(ScribaDevApp PRIVATE scriba_desktop Qt6::Widgets Qt6::Network Qt6::Svg)
+        set_target_properties(ScribaDevApp PROPERTIES BUILD_RPATH "@executable_path/../Frameworks")
+        set(resources "${bundle_dir}/Resources")
+        set_target_properties(ScribaDevApp PROPERTIES MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/Info.plist.in")
+    endif()
     add_custom_command(TARGET ScribaDevApp POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_BUNDLE_CONTENT_DIR:ScribaDevApp>/Frameworks"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:scriba_desktop>" "$<TARGET_BUNDLE_CONTENT_DIR:ScribaDevApp>/Frameworks/"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:scribadev>" "$<TARGET_FILE_DIR:ScribaDevApp>/")
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${bundle_dir}/Frameworks"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:scriba_desktop>" "${bundle_dir}/Frameworks/"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${cli_binary}" "${bundle_dir}/MacOS/")
 endif()
 add_custom_command(TARGET ScribaDevApp POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/../scriba/assets" "${resources}/assets"
@@ -126,9 +156,9 @@ if(NOT SCRIBA_BLOOD)
     set(wave_cli "$<TARGET_FILE:scriba-wav>")
 endif()
 if(BUILD_TESTING)
-    add_test(NAME cli-version COMMAND scribadev --version)
+    add_test(NAME cli-version COMMAND "${cli_binary}" --version)
     set_tests_properties(cli-version PROPERTIES PASS_REGULAR_EXPRESSION "scribadev v${app_version}")
-    add_test(NAME cli-search COMMAND scribadev search --json)
+    add_test(NAME cli-search COMMAND "${cli_binary}" search --json)
     set(test_home "${CMAKE_CURRENT_BINARY_DIR}/isolated-test")
     set_tests_properties(cli-search PROPERTIES
         ENVIRONMENT "LOCALAPPDATA=${test_home};HOME=${test_home};XDG_DATA_HOME=${test_home}"
@@ -161,7 +191,7 @@ if(WIN32)
     # All Windows binaries share the same output directory. Stage libraries
     # once, before any test or desktop executable can run.
     set(qt_dir "$<TARGET_FILE_DIR:Qt6::Core>")
-    set(dest "$<TARGET_FILE_DIR:scribadev>")
+    set(dest "$<TARGET_FILE_DIR:scriba_desktop>")
     add_custom_target(stage-qt
         COMMAND ${CMAKE_COMMAND} -E make_directory "${dest}"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:Qt6::Core>" "$<TARGET_FILE:Qt6::Gui>" "$<TARGET_FILE:Qt6::Widgets>" "$<TARGET_FILE:Qt6::Network>" "$<TARGET_FILE:Qt6::Svg>" "${dest}/")
@@ -194,7 +224,7 @@ if(BUILD_TESTING)
 endif()
 if(WIN32 AND BUILD_TESTING)
     # Exercise the actual wizard and model list, never an ad-hoc executable.
-    add_test(NAME desktop-visual COMMAND scribadev --verify-ui
+    add_test(NAME desktop-visual COMMAND "${cli_binary}" --verify-ui
         "${CMAKE_CURRENT_BINARY_DIR}/screenshots/$<CONFIG>/claude" claude)
     set_tests_properties(desktop-visual PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1"

@@ -1,0 +1,127 @@
+namespace scriba_cli
+
+fn hhmm(minutes: i64) -> str {
+    let hours = minutes / 60
+    let rest = two(minutes % 60)
+    "$hours:$rest"
+}
+
+fn month_option(args: Vec<str>) -> str needs { std.sys.Clock } fails { DbError } {
+    for i in 2..args.len() {
+        if args[i].starts_with("--month=") { return args[i][8..args[i].len()].clone() }
+        if args[i] == "--month" {
+            if i+1 == args.len() || args[i+1].starts_with("--") { fail .Query }
+            return args[i+1].trim()
+        }
+    }
+    let now = local_now()?
+    now[0..7].clone()
+}
+
+fn hour_error(message: str, json: bool) -> Output {
+    let encoded = std.json.encode(message)
+    if json { return Output { text: "{\"error\":$encoded}\n", code: 2 } }
+    Output { text: "erro: $message\n", code: 2 }
+}
+
+fn hour_row(s: u64, minutes: i64, pending: bool, posted: bool) -> str needs { Sql, std.Unsafe } fails { DbError } {
+    let client = column(s,0)?
+    let project = column(s,16)?
+    let desc = column(s,5)?
+    let start = column(s,20)?
+    let end = column(s,6)?
+    let time = hhmm(minutes)
+    let text = "  $start-$end  "
+    if time.len() < 5 { text.push(" ") }
+    text.push("$time  ")
+    text.push(if client.is_empty() { "-" } else { client })
+    if !project.is_empty() { text.push("  $project") }
+    if !desc.is_empty() { text.push("  $desc") }
+    if Sql.integer(s,13) != 0 { text.push(" (extra)") }
+    else if Sql.integer(s,3) != 0 { text.push(" (a compensar)") }
+    if pending { text.push(" [?]") }
+    else if posted { text.push(" [L]") }
+    text.push("\n")
+    text
+}
+
+fn list_hours(db: u64, args: Vec<str>) -> Output needs { Sql, std.Unsafe, std.sys.Clock } fails { DbError } {
+    let json = args.contains("--json")
+    let suggested = args.contains("--suggested")
+    let unposted = args.contains("--unposted")
+    let month = month_option(args) catch { _ => return hour_error("valor ausente para --month",json) }
+    if month.len() != 7 || (try std.time.parse_date("$month-01")).is_err() || month.starts_with("0000") {
+        return hour_error("mês inválido (use AAAA-MM)",json)
+    }
+    if suggested && unposted { return hour_error("--suggested e --unposted não podem ser combinados",json) }
+    // Keep the lexical order of the reference JSON. Compute daily totals
+    // before display filters so suggested rows retain confirmed hours.
+    let query = "SELECT COALESCE(c.name,e.client_text) client,e.client_id,e.client_text,e.comp_time,e.created_at,e.description,e.end_time,e.id,e.location,e.meeting_folder,e.meeting_started_at,e.minutes,e.origin,e.overtime,e.posted,e.posted_at,COALESCE(p.code,e.project_text) project,e.project_id,e.project_text,e.source_key,e.start_time,e.status,e.updated_at,e.work_date"
+    if !json { query.push(",SUM(CASE WHEN e.status='suggested' THEN 0 ELSE e.minutes END) OVER (PARTITION BY e.work_date)") }
+    query.push(" FROM entries e LEFT JOIN clients c ON c.id=e.client_id LEFT JOIN projects p ON p.id=e.project_id WHERE work_date LIKE ? AND status<>'discarded' ORDER BY work_date,start_time,e.id")
+    let s = prepare(db,query)?
+    defer { let _ = Sql.finalize(s) }
+    bind(s,1,"$month-%")?
+    let total: i64 = 0
+    let proposed: i64 = 0
+    let launched: i64 = 0
+    let out = ""
+    let day = ""
+    while next(s)? {
+        let pending = column(s,21)? == "suggested"
+        let minutes = Sql.integer(s,11)
+        let posted = Sql.integer(s,14) != 0
+        if pending { proposed += minutes }
+        else {
+            total += minutes
+            if posted { launched += minutes }
+        }
+        if (pending && unposted) || (!pending && suggested) || (unposted && posted) { continue }
+        if json {
+            if !out.is_empty() { out.push(",") }
+            out.push("{")
+            fields(mut out,s,"")?
+            out.push("}")
+        } else {
+            let date = column(s,23)?
+            if day != date {
+                day = date.clone()
+                out.push(date)
+                let sum = Sql.integer(s,24)
+                if sum != 0 { out.push("  (${hhmm(sum)})") }
+                out.push("\n")
+            }
+            out.push(hour_row(s,minutes,pending,posted)?)
+        }
+    }
+    if json { return Output { text: "[$out]\n" } }
+    if out.is_empty() { return Output { text: "nenhum apontamento em $month.\n" } }
+    out.push("$month: total ${hhmm(total)} | lançado ${hhmm(launched)} | a lançar ${hhmm(total-launched)} | sugestões ${hhmm(proposed)}\n")
+    Output { text: out }
+}
+
+fn timesheet(args: Vec<str>) -> Option<Output> needs { Sql, std.Unsafe, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    if args.len() < 2 { return .None }
+    let dir = profile()
+    if !std.path.is_abs_in(flavor(),dir) { return .None }
+    let cfg = config(dir) catch { _ => return .None }
+    let disabled = Output { text: "apontamento de horas não ativado — ligue com [timesheet] enabled = true no config.toml\n", code: 2 }
+    let .Some(table) = cfg.get_table("timesheet") else { return .Some(disabled) }
+    if !(table.get_bool("enabled") ?? false) { return .Some(disabled) }
+    if args[1] != "list" { return .None }
+    let setting = (table.get_str("db_path") ?? "").trim()
+    let path = if setting.is_empty() { std.path.join(dir,"timesheet.db") } else { setting.clone() }
+    if !std.path.is_abs_in(flavor(),path) { return .None }
+    let db = database(path,1) catch { _ => return .None }
+    defer { let _ = Sql.close(db) }
+    let version = db_version(db) catch { _ => return .None }
+    if version > 4 { return .Some(hour_error("O banco de apontamentos é de uma versão futura.",args.contains("--json"))) }
+    if version != 4 { return .None }
+    let result = list_hours(db,args) catch { _ => return .None }
+    .Some(result)
+}
+
+test "hour totals" {
+    assert hhmm(75) == "1:15"
+    assert hhmm(1531) == "25:31"
+}

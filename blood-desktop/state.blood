@@ -6,6 +6,11 @@ enum Panel { Chat, Editor, Author, Home, Notes, Read, People, Hours, Add, Settin
 enum Event {
     Focus(ui.Id)
     CopyFault
+    CopyNote
+    WordFilter(str)
+    WordLine(u64,str)
+    WordStatus(str,str)
+    NoteFilter(u64,str)
     StoreKey(u64)
     CheckUpdate
     SearchNotes(u64)
@@ -18,6 +23,9 @@ enum Event {
     AutomaticCount
     AskTimeout
     Dialog(str)
+    TaskClient(str)
+    TaskSort
+    ArchiveTasks(bool)
     FilterTasks(u64)
     SearchTasks(str)
     SetTask(u64,str)
@@ -26,6 +34,7 @@ enum Event {
     ClearChat
     Mark(u64,bool)
     HourPage(u64)
+    HourAction(str,u64)
     HourFilter(str)
     Registry(str,str)
     Compact
@@ -59,6 +68,7 @@ enum Event {
     Edit(u64,str)
     Open(u64)
     Complete(u64)
+    Browse(u64)
     Theme(str)
     Zoom(f64)
     ToggleHours
@@ -87,10 +97,17 @@ struct Desk {
     dialog: str = ""
     fault: str = ""
     fault_status: str = ""
+    task_days: i64 = 30
+    task_sort: bool = false
+    task_client: str = ""
+    archive_preview: Vec<TaskRow> = []
+    task_feedback: str = ""
     task_group: u64 = 0
     task_search: str = ""
     ask_seconds: i64 = 0
     history: Vec<str> = []
+    has_transcript: bool = false
+    chat_cleared: bool = false
     full_chat: bool = false
     question: str = ""
     work: Worklog = Worklog {}
@@ -102,6 +119,10 @@ struct Desk {
     preview_on: bool = false
     live_folder: str = ""
     live_text: Vec<str> = []
+    learned: Vec<LearnedWord> = []
+    word_filter: str = ""
+    news: News = News {}
+    filters: NoteFilters = NoteFilters {}
     preview: Preview = Preview {}
     log: LogBook = LogBook {}
     panel: Panel = .Home
@@ -123,6 +144,7 @@ struct Desk {
     content: str = ""
     folder: str = ""
     transcript: bool = false
+    system_dark: bool = true
     theme: str = "claude"
     zoom: f64 = 1.0
     session: Option<Session> = .None
@@ -155,7 +177,8 @@ fn refresh(mut d: Desk) needs { std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.
             }
         }
         let expanded = d.dialog == "pending"
-        d.board = dashboard(dir,if home { "" } else { d.inputs[0].clone() },home,expanded,if expanded { d.task_group } else { 0 },days)?
+        d.task_days = days
+        d.board = dashboard(dir,if home { "" } else { d.inputs[0].clone() },home,expanded,if expanded { d.task_group } else { 0 },days,d.task_sort,d.filters)?
         if !home { select_note(mut d,0) }
     } else if d.panel == .Read {
         let args: Vec<str> = ["show",d.folder.clone()]
@@ -173,7 +196,7 @@ fn refresh(mut d: Desk) needs { std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.
     }
 }
 
-fn initial(panel: Panel) -> Desk needs { std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Clock, std.Unsafe, Sql, Platform } fails { DbError } {
+fn initial(panel: Panel) -> Desk needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Clock, std.Unsafe, Sql, Platform } fails { DbError } {
     let d = fresh()
     d.panel = panel
     let dir = profile()
@@ -183,6 +206,7 @@ fn initial(panel: Panel) -> Desk needs { std.sys.Env, std.sys.Fs, std.sys.FsSys,
     d.author = previous_author(state)
     let c = std.json.Cursor.new(state)
     d.theme = c.str_or("ui_theme","claude") catch { _ => "claude" }
+    if d.theme == "system" { d.system_dark = prefers_dark() }
     d.zoom = std.num.clamp(c.f64_or("ui_zoom",1.0) catch { _ => 1.0 },0.5,3.0)
     d.inputs[9] = recordings(dir,cfg)?
     d.inputs[10] = "large-v3-turbo"
@@ -196,6 +220,7 @@ fn initial(panel: Panel) -> Desk needs { std.sys.Env, std.sys.Fs, std.sys.FsSys,
     d.options = detection(cfg)
     read_fields(mut d,cfg)
     let now = local_now()?
+    d.log.date = log_date(now)
     d.inputs[1] = now[0..10].clone()
     d.inputs[7] = now[0..7].clone()
     if panel == .Home && !exists(std.path.join(dir,"config.toml")) && !(c.bool_or("setup_wizard_done",false) catch { _ => false }) {
@@ -231,6 +256,27 @@ fn handle(mut d: Desk, move e: Event) needs { Screen, Voices, Power, Tiny, Libra
         .SearchNotes(n) => { if n != d.generation || d.panel != .Notes { return } }
         .CheckUpdate => return
         .Focus(_) => return
+        .WordLine(i,value) => {
+            d.inputs[12] = set_word_line(d.inputs[12],i,value)
+            return
+        }
+        .WordFilter(value) => { d.word_filter = move value
+            return
+        }
+        .WordStatus(key,status) => {
+            change_words(key,status)?
+            d.learned = learned_words()
+        }
+        .CopyNote => return
+        .NoteFilter(i,text) => {
+            if i < 4 { d.filters.values[i] = move text }
+            else if i == 4 { d.filters.visible = !d.filters.visible
+                return
+            }
+            else { d.filters = NoteFilters { visible: true } }
+            d.generation += 1
+            return
+        }
         .CopyFault => return
         .StoreKey(_) => return
         .Maintenance => return
@@ -266,12 +312,43 @@ fn handle(mut d: Desk, move e: Event) needs { Screen, Voices, Power, Tiny, Libra
             d.dialog = move name
             if !reload { return }
             d.task_search = ""
+            d.task_client = ""
+            d.task_feedback = ""
+            d.dropdown = 0
+            d.archive_preview = []
             d.task_group = 0
         }
         .SearchTasks(text) => { d.task_search = move text
             return
         }
-        .FilterTasks(group) => { d.task_group = group }
+        .TaskClient(name) => { d.task_client = move name
+            d.dropdown = 0
+            return
+        }
+        .TaskSort => d.task_sort = !d.task_sort
+        .ArchiveTasks(confirm) => {
+            if d.dialog != "pending" { return }
+            if !confirm {
+                if !d.archive_preview.is_empty() {
+                    d.archive_preview = []
+                    d.task_feedback = ""
+                    return
+                }
+                d.archive_preview = archive_candidates(d.task_days)?
+                d.task_feedback = if d.task_days <= 0 { "O recorte está desligado (0 dias). Ajuste em Configurações." }
+                    else if d.archive_preview.is_empty() { "Nenhuma pendência ativa em reuniões com mais de ${d.task_days} dias." }
+                    else { "Arquivar ${d.archive_preview.len()} pendência(s) com mais de ${d.task_days} dias? Ficam disponíveis em Arquivadas." }
+                return
+            }
+            if d.archive_preview.is_empty() { return }
+            let rows = std.mem.replace(mut d.archive_preview,Vec.new<TaskRow>())
+            for row in rows { update_task(row,"archived")? }
+            d.task_feedback = "Pendências arquivadas."
+        }
+        .FilterTasks(group) => { d.task_group = group
+            d.task_client = ""
+            d.dropdown = 0
+        }
         .SetTask(i,status) => {
             if i >= d.board.tasks.len() { return }
             update_task(d.board.tasks[i],status)?
@@ -279,6 +356,7 @@ fn handle(mut d: Desk, move e: Event) needs { Screen, Voices, Power, Tiny, Libra
         .ChatMode => { d.full_chat = !d.full_chat }
         .ClearChat => {
             if !d.chat_pending { d.history = []
+                d.chat_cleared = true
                 d.reply = ""
                 d.inputs[15] = ""
             }
@@ -288,11 +366,16 @@ fn handle(mut d: Desk, move e: Event) needs { Screen, Voices, Power, Tiny, Libra
             if d.folder != d.board.rows[i].folder {
                 d.inputs[15] = ""
                 d.inputs[d.form.len()+16] = ""
+                d.chat_cleared = false
+                d.full_chat = false
                 d.history = []
                 d.reply = ""
             }
             d.folder = d.board.rows[i].folder.clone()
             d.transcript = false
+            d.has_transcript = exists(std.path.join(d.folder,"transcript.json"))
+            if !d.has_transcript { d.full_chat = false }
+            d.reopen = true
             d.panel = .Chat
         }
         .Mark(i,reject) => {
@@ -301,10 +384,15 @@ fn handle(mut d: Desk, move e: Event) needs { Screen, Voices, Power, Tiny, Libra
             defer { let _ = Sql.close(db) }
             mark_hour(db,d.work.rows[i],reject,local_now()?)?
         }
+        .HourAction(op,i) => {
+            hour_action(mut d,op,i)?
+            if d.panel == .Hours { return }
+        }
         .HourFilter(s) => { d.work.filter = move s
             return
         }
         .HourPage(i) => {
+            d.work.editing = ""
             d.work.page = i
             if i != 3 { return }
             let db = work_db()?
@@ -379,7 +467,20 @@ fn handle(mut d: Desk, move e: Event) needs { Screen, Voices, Power, Tiny, Libra
         .NoteField(i,text) => {
             if i == 0 { d.preview.title = move text }
             else if i == 1 { d.preview.client = move text }
-            else { d.preview.search = move text }
+            else if i == 2 {
+                d.preview.search = move text
+                d.preview.cursor = 0
+            } else if i == 3 { d.preview.people = !d.preview.people }
+            else {
+                let count = 0u64
+                let needle = std.text.lower(d.preview.search.trim())
+                let fence = ""
+                for line in d.content.lines() {
+                    let block = note_block(mut fence,line)
+                    if !block.text.is_empty() && std.text.lower(block.text).contains(needle) { count += 1 }
+                }
+                if count > 0 { d.preview.cursor = (d.preview.cursor+if i == 4 { 1 } else { count-1 })%count }
+            }
             return
         }
         .SaveTitle => {
@@ -391,6 +492,8 @@ fn handle(mut d: Desk, move e: Event) needs { Screen, Voices, Power, Tiny, Libra
             if i >= d.board.rows.len() || d.chat_pending { return }
             d.folder = d.board.rows[i].folder.clone()
             d.transcript = true
+            d.chat_cleared = false
+            d.full_chat = false
             d.history = []
             d.reply = ""
             d.inputs[15] = ""
@@ -398,10 +501,7 @@ fn handle(mut d: Desk, move e: Event) needs { Screen, Voices, Power, Tiny, Libra
             d.panel = .Read
         }
         .LogOption(i,text) => {
-            if i == 0 { d.log.minimum = (d.log.minimum+1)%3 }
-            if i == 1 { d.log.auto = !d.log.auto }
-            if i == 2 { d.log.date = move text }
-            else if i == 3 { d.log.time = move text }
+            log_option(mut d,i,text)
             return
         }
         .DraftQuery(replace,s) => {
@@ -508,6 +608,10 @@ fn handle(mut d: Desk, move e: Event) needs { Screen, Voices, Power, Tiny, Libra
                 }
             }
             if panel == .Notes || panel == .Hours || panel == .Settings || panel == .Author || panel == .Chat || panel == .Editor || panel == .Home && d.panel != .Home { d.reopen = true }
+            if panel == .Chat {
+                d.has_transcript = exists(std.path.join(d.folder,"transcript.json"))
+                if !d.has_transcript { d.full_chat = false }
+            }
             if panel == .People {
                 d.roster = roster(d.folder) catch { _ => {
                     Roster {}
@@ -542,6 +646,7 @@ fn handle(mut d: Desk, move e: Event) needs { Screen, Voices, Power, Tiny, Libra
         .Tab(i) => {
             d.dropdown = 0
             d.tab = i
+            if i == 2 { d.learned = learned_words() }
         }
         .Dropdown(i) => d.dropdown = if d.dropdown == i { 0 } else { i }
         .MoreSpeech => d.speech_more = !d.speech_more
@@ -556,8 +661,21 @@ fn handle(mut d: Desk, move e: Event) needs { Screen, Voices, Power, Tiny, Libra
                 if d.setup.skip { install_selection(mut d,false) } else { d.setup.stage = 3 }
             } else if d.setup.stage < 3 { d.setup.stage += 1 }
         }
-        .Theme(slug) => d.theme = move slug
-        .Zoom(change) => d.zoom = std.num.clamp(d.zoom+change,0.5,3.0)
+        .Browse(i) => {
+            let path = browse_output_dir() catch { _ => {
+                d.message = "Não foi possível abrir o seletor de pasta. Digite o caminho no campo."
+                return
+            } }
+            if !path.is_empty() { d.inputs[i] = path }
+        }
+        .Theme(slug) => {
+            if slug == "system" { d.system_dark = prefers_dark() }
+            d.theme = move slug
+        }
+        .Zoom(change) => {
+            d.dropdown = 0
+            d.zoom = std.num.clamp(d.zoom+change,0.5,3.0)
+        }
         .ToggleHours => d.hours = !d.hours
         .Save => {
             save_settings(d) catch { _ => {
@@ -570,7 +688,7 @@ fn handle(mut d: Desk, move e: Event) needs { Screen, Voices, Power, Tiny, Libra
             d.message = "Configurações salvas."
         }
         .Edit(i,text) => {
-            if d.dropdown == i && i != 10 && i != 11 { d.dropdown = 0 }
+            if d.dropdown == i && i != 10 && i != 11 && !(i >= 16 && i < 16+d.form.len() && d.form[i-16].table == "summary" && d.form[i-16].key.ends_with("model")) { d.dropdown = 0 }
             d.inputs[i] = move text
             if i == 0 { d.generation += 1 }
             return
@@ -578,6 +696,8 @@ fn handle(mut d: Desk, move e: Event) needs { Screen, Voices, Power, Tiny, Libra
         .Open(i) => {
             if i >= d.board.rows.len() { return }
             if d.chat_pending { return }
+            d.chat_cleared = false
+            d.full_chat = false
             d.history = []
             d.reply = ""
             d.inputs[15] = ""

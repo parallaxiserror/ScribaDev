@@ -11,6 +11,12 @@ struct HourLine {
     extra: bool = false
     posted: bool = false
     suggested: bool = false
+    selected: bool = false
+    folded: bool = false
+    known: bool = false
+    origin: str = "scriba"
+    folder: str = ""
+    updated: str = ""
 }
 
 struct TimeGroup {
@@ -42,6 +48,10 @@ fn hour_report(rows: Vec<HourLine>) -> Vec<TimeGroup> {
 
 struct Worklog {
     filter: str = ""
+    tools: bool = false
+    months: bool = false
+    editing: str = ""
+    notes: Map<str,str> = Map.new<str,str>()
     summary: Vec<TimeGroup> = []
     rows: Vec<HourLine> = []
     registry: Registry = Registry {}
@@ -67,7 +77,7 @@ fn work_db() -> u64 needs { std.sys.Env, std.sys.Fs, std.sys.FsSys, Sql, std.Uns
 
 fn load_month(mut book: Worklog, db: u64, month: str) needs { Sql, std.Unsafe } fails { DbError } {
     if month.len() != 7 || (try std.time.parse_date("$month-01")).is_err() { fail .Query }
-    let s = prepare(db,"SELECT e.id,work_date,start_time,end_time,minutes,COALESCE(c.name,e.client_text),COALESCE(p.code,e.project_text),description,overtime,posted,status FROM entries e LEFT JOIN clients c ON c.id=e.client_id LEFT JOIN projects p ON p.id=e.project_id WHERE work_date LIKE ? AND status<>'discarded' ORDER BY work_date DESC,start_time,e.id")?
+    let s = prepare(db,"SELECT e.id,work_date,start_time,end_time,minutes,COALESCE(c.name,e.client_text),COALESCE(p.code,e.project_text),description,overtime,posted,status,e.origin,COALESCE(e.meeting_folder,''),e.client_id IS NOT NULL,e.updated_at FROM entries e LEFT JOIN clients c ON c.id=e.client_id LEFT JOIN projects p ON p.id=e.project_id WHERE work_date LIKE ? AND status<>'discarded' ORDER BY work_date DESC,start_time,e.id")?
     defer { let _ = Sql.finalize(s) }
     bind(s,1,"$month-%")?
     let rows = Vec.new<HourLine>()
@@ -76,8 +86,15 @@ fn load_month(mut book: Worklog, db: u64, month: str) needs { Sql, std.Unsafe } 
         let b = column(s,3)?
         rows.push(HourLine { id: Sql.integer(s,0), day: column(s,1)?, period: "$a-$b", minutes: Sql.integer(s,4),
             client: column(s,5)?, project: column(s,6)?, note: column(s,7)?, extra: Sql.integer(s,8) != 0,
-            posted: Sql.integer(s,9) != 0, suggested: column(s,10)? == "suggested" })
+            posted: Sql.integer(s,9) != 0, suggested: column(s,10)? == "suggested",
+            origin: column(s,11)?, folder: column(s,12)?, known: Sql.integer(s,13) != 0, updated: column(s,14)? })
     }
+    let marks = prepare(db,"SELECT work_date,note FROM day_notes WHERE work_date LIKE ?")?
+    defer { let _ = Sql.finalize(marks) }
+    bind(marks,1,"$month-%")?
+    let notes = Map.new<str,str>()
+    while next(marks)? { notes.insert(column(marks,0)?,column(marks,1)?) }
+    book.notes = move notes
     book.summary = hour_report(rows)
     book.rows = move rows
     if book.page == 3 { load_registry(mut book.registry,db)? }
@@ -105,6 +122,323 @@ fn register_client(db: u64, name: str, project: str, stamp: str) needs { Sql } f
     exec(db,"COMMIT")?
 }
 
+fn hour_day(day: str) -> str {
+    let date = std.time.parse_date(day) catch { _ => return day.clone() }
+    if day.len() != 10 { return day.clone() }
+    let names = ["seg","ter","qua","qui","sex","sáb","dom"]
+    let n = ((std.time.days_from_civil(date)+3)%7+7)%7
+    "${names[n.to_u64()]} ${day[8..10]}/${day[5..7]}"
+}
+
+fn hour_shift(month: str, delta: i64) -> str fails { DbError } {
+    if month.len() != 7 || (try std.time.parse_date("$month-01")).is_err() { fail .Query }
+    let year = std.num.parse_i64(month[0..4]) catch { _ => fail .Query }
+    let m = std.num.parse_i64(month[5..7]) catch { _ => fail .Query }
+    let n = year*12 + m-1 + delta
+    if n < 12000 || n >= 120000 { fail .Query }
+    "${n/12}-${two(n%12+1)}"
+}
+
+fn hour_visible(row: HourLine,page: u64,term: str) -> bool {
+    if page == 1 && !row.suggested || page == 2 && (row.posted || row.suggested) { return false }
+    term.is_empty() || std.text.lower(row.client).contains(term) || std.text.lower(row.project).contains(term) || std.text.lower(row.note).contains(term)
+}
+
+fn hour_action(mut d: Desk, op: str, i: u64) needs { Sql, std.Unsafe, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.FsSys } fails { DbError } {
+    if d.panel != .Hours || !d.hours { return }
+    let month = d.inputs[7].clone()
+    if op == "menu" {
+        d.work.months = !d.work.months
+        return
+    }
+    if op == "tools" { d.work.tools = !d.work.tools
+        return
+    }
+    if op == "cancel" {
+        d.work.editing = ""
+        return
+    }
+    if op == "fold" || op == "check" {
+        if i >= d.work.rows.len() { return }
+        if op == "fold" {
+            let folded = !d.work.rows[i].folded
+            let day = d.work.rows[i].day.clone()
+            for j in 0..d.work.rows.len() { if d.work.rows[j].day == day { d.work.rows[j].folded = folded } }
+        } else { d.work.rows[i].selected = !d.work.rows[i].selected }
+        return
+    }
+    if op == "day" || op.starts_with("day-") {
+        let date = if op.starts_with("day-") { op[4..op.len()].clone() } else if i < d.work.rows.len() { d.work.rows[i].day.clone() } else { "$month-01" }
+        d.inputs[1] = date.clone()
+        d.inputs[6] = d.work.notes.get_cloned(date) ?? ""
+        d.work.editing = "day"
+        return
+    }
+    let db = work_db()?
+    defer { let _ = Sql.close(db) }
+    let stamp = local_now()?
+    d.work.months = false
+    if op == "jump" && i < 24 {
+        d.inputs[7] = hour_shift(month,-i.to_i64())?
+    } else if op == "month" {
+        d.inputs[7] = hour_shift(month,if i == 0 { -1 } else { 1 })?
+    } else if op == "note" {
+        let date = d.inputs[1].trim()
+        if date.len() != 10 || (try std.time.parse_date(date)).is_err() { fail .Query }
+        let note = d.inputs[6].trim()
+        if note.is_empty() { execute_row(db,"DELETE FROM day_notes WHERE work_date=?",[date.clone()])? }
+        else { execute_row(db,"INSERT OR REPLACE INTO day_notes(work_date,note) VALUES(?,?)",[date.clone(),note])? }
+        d.inputs[7] = date[0..7].clone()
+    } else if op != "list" {
+        let rows = d.work.rows
+        let selected = Vec.new<HourLine>()
+        let term = std.text.lower(d.work.filter.trim())
+        for row in rows {
+            if !hour_visible(row,d.work.page,term) { continue }
+            if op == "post-day" {
+                if i < rows.len() && row.day == rows[i].day && !row.suggested { selected.push(row.clone()) }
+            } else if row.selected && (if d.work.page == 1 { row.suggested } else { !row.suggested && !row.posted }) {
+                selected.push(row.clone())
+            }
+        }
+        if selected.is_empty() { d.message = "Selecione um apontamento."
+            return
+        }
+        let first = selected[0].clone()
+        if op == "open" {
+            if first.folder.is_empty() || !within(d.inputs[9],first.folder) || !exists(std.path.join(first.folder,"meta.json")) {
+                d.message = "Reunião indisponível."
+                return
+            }
+            d.folder = first.folder.clone()
+            d.transcript = false
+            d.panel = .Read
+            d.reopen = true
+            return
+        }
+        if op == "client" {
+            d.work.page = 3
+            d.work.registry.mode = "new"
+            d.work.registry.edit = first.client.clone()
+            load_registry(mut d.work.registry,db)?
+            return
+        }
+        if op == "edit" || op == "group" {
+            if op == "edit" && selected.len() != 1 || op == "group" && selected.len() < 2 {
+                d.message = "Escolha uma sugestão para editar ou duas ou mais para agrupar."
+                return
+            }
+            let client = first.client.clone()
+            let code = project_code(first.project)
+            let notes = ""
+            let end = ""
+            for row in selected {
+                if client.is_empty() { client = row.client.clone() }
+                if code.is_empty() { code = project_code(row.project) }
+                if row.day != first.day || !row.client.is_empty() && client_key(client) != client_key(row.client) || !row.project.is_empty() && code != project_code(row.project) {
+                    d.message = "Selecione sugestões do mesmo dia, cliente e projeto."
+                    return
+                }
+                if row.period.len() != 11 { fail .Query }
+                if row.period[6..11] > end { end = row.period[6..11].clone() }
+                notes = combine(notes,row.note," · ")
+            }
+            d.inputs[1] = first.day.clone()
+            d.inputs[2] = first.period[0..5].clone()
+            d.inputs[3] = move end
+            d.inputs[4] = move client
+            d.inputs[5] = move code
+            d.inputs[6] = move notes
+            d.work.editing = op.clone()
+            return
+        }
+        save_hour_choices(db,op,selected,d.inputs,stamp)?
+    }
+    d.work.editing = ""
+    load_month(mut d.work,db,d.inputs[7])?
+}
+
+fn save_hour_choices(db: u64,op: str,rows: Vec<HourLine>,fields: Vec<str>,stamp: str) needs { Sql, std.Unsafe } fails { DbError } {
+    if rows.is_empty() { fail .Query }
+    exec(db,"BEGIN IMMEDIATE")?
+    errdefer { exec(db,"ROLLBACK") catch { _ => () } }
+    let post = false
+    for row in rows {
+        if !row.posted { post = true }
+        let check = prepare(db,"SELECT 1 FROM entries WHERE id=? AND work_date=? AND status=? AND updated_at=? AND posted=?")?
+        defer { let _ = Sql.finalize(check) }
+        bind(check,1,"${row.id}")?
+        bind(check,2,row.day)?
+        bind(check,3,if row.suggested { "suggested" } else { "confirmed" })?
+        bind(check,4,row.updated)?
+        bind(check,5,if row.posted { "1" } else { "0" })?
+        if !next(check)? { fail .Query }
+    }
+    if op == "save" {
+        let date = fields[1].trim()
+        let a = fields[2].trim()
+        let b = fields[3].trim()
+        let count = time_min(b)-time_min(a)
+        if time_min(a)<0 || count<=0 || date.len()!=10 || (try std.time.parse_date(date)).is_err() { fail .Query }
+        let client = resolve_client(db,fields[4].trim())?
+        let code = project_code(fields[5])
+        let project = project_id(db,client.id,code)?
+        execute_row(db,"UPDATE entries SET work_date=?,start_time=?,end_time=?,minutes=?,client_id=NULLIF(?,''),client_text=?,project_id=NULLIF(?,''),project_text=?,description=?,updated_at=?,status='confirmed' WHERE id=? AND status='suggested'",
+            [date,a,b,"$count",client.id.clone(),client.name.clone(),project,code,fields[6].trim(),stamp.clone(),"${rows[0].id}"])?
+        for i in 1..rows.len() { mark_hour(db,rows[i],true,stamp)? }
+    } else {
+        for row in rows {
+            if op == "post" && row.posted || op == "post-day" && row.posted == post { continue }
+            mark_hour(db,row,op == "reject",stamp)?
+        }
+    }
+    exec(db,"COMMIT")?
+}
+
+fn hour_editor(d: Desk, mut v: ui.View<Event>, t: Ink) {
+    let day = d.work.editing == "day"
+    let z = d.zoom.to_f32()
+    v.col("editor",ui.Box { gap: 6.0*z, style: t.border }) { mut v =>
+        v.text("heading",if day { "Marcar dia" } else if d.work.editing == "group" { "Agrupar e aceitar" } else { "Editar e aceitar" },t.h)
+        field_row(d,mut v,t,1,"Data")
+        if !day {
+            field_row(d,mut v,t,2,"Início")
+            field_row(d,mut v,t,3,"Fim")
+            field_row(d,mut v,t,4,"Cliente")
+            field_row(d,mut v,t,5,"Projeto")
+        }
+        field_row(d,mut v,t,6,if day { "Feriado, férias…" } else { "Descrição" })
+        v.row("buttons",ui.Box { gap: 6.0*z }) { mut v =>
+            v.button_styled("save","Salvar",t.primary,.HourAction(if day { "note" } else { "save" },0))
+            v.button_styled("cancel","Cancelar",t.btn,.HourAction("cancel",0))
+        }
+    }
+}
+
+fn hour_table(d: Desk,mut v: ui.View<Event>,t: Ink,term: str) {
+    let book = d.work
+    let z = d.zoom.to_f32()
+    let suggested = book.page == 1
+    let queue = book.page == 2
+    let wide = v.width() >= 700.0*z
+    let dense = v.width() < 530.0*z
+    let when = (if dense { 104.0 } else { 149.0 })*z
+    let duration = 55.0*z
+    let client = (if wide { 140.0 } else { 88.0 })*z
+    let project = 120.0*z
+    let extra = 85.0*z
+    let values = Map.new<str,str>()
+    for line in scriba.theme_text(d.theme,d.system_dark,d.zoom).lines() {
+        let .Some(p) = std.text.find_sub_in(line,0,line.len(),"=") else { continue }
+        values.insert(line[0..p].clone(),line[p+1..line.len()].clone())
+    }
+    let grid = v.style(ui.Style { bg: .Some(hue(values,"field")), border: .Some(hue(values,"border")), border_w: z, radius: 4.0*z, pad: ui.Insets.xy(z,z) })
+    let head = v.style(ui.Style { bg: .Some(hue(values,"surface")), border: .Some(hue(values,"border")), border_w: z, pad: ui.Insets.xy(2.0*z,z),
+        color: .Some(hue(values,"text")), font: ui.Font.sized(12.0*z,0) })
+    let header = v.style(ui.Style { bg: .Some(hue(values,"surface")), border: .Some(hue(values,"border")), border_w: z })
+    let triangle = v.style(ui.Style { bg: .Some(hue(values,"field")), color: .Some(hue(values,"muted")),
+        hover_bg: .Some(hue(values,"surface")), font: ui.Font.sized(13.0*z,0), pad: ui.Insets.xy(6.0*z,2.0*z) })
+    let tick = v.style(ui.Style { bg: .Some(hue(values,"field")), border: .Some(hue(values,"border")), border_w: z, radius: 4.0*z, hover_bg: .Some(hue(values,"surface")), color: .Some(hue(values,"text")), font: ui.Font.sized(12.0*z,0) })
+    let chosen = v.style(ui.Style { bg: .Some(hue(values,"selection_bg")) })
+    let plain = v.style(ui.Style { hover_bg: .Some(hue(values,"surface")) })
+    let sums = Map.new<str,i64>()
+    let pending = Map.new<str,i64>()
+    for row in book.rows {
+        if !hour_visible(row,book.page,term) || row.suggested { continue }
+        let total = sums.get_cloned(row.day) ?? 0
+        sums.insert(row.day.clone(),total+row.minutes)
+        if !row.posted { pending.insert(row.day.clone(),1) }
+    }
+    v.col("table",ui.Box { h: .Fill, style: grid }) { mut v =>
+        v.row("header",ui.Box { h: .Fixed(20.0*z), style: header }) { mut v =>
+            if suggested {
+                v.text_box("date","Data",.Fixed(83.0*z),.Fill,head)
+                v.text_box("time","Horário",.Fixed(96.0*z),.Fill,head)
+                v.text_box("total","Total",.Fixed(49.0*z),.Fill,head)
+                if wide { v.text_box("source","Origem",.Fixed(63.0*z),.Fill,head) }
+                v.text_box("client","Cliente",.Fixed(if wide { 120.0*z } else { 88.0*z }),.Fill,head)
+                if wide { v.text_box("os","OS",.Fixed(70.0*z),.Fill,head) }
+                v.text_box("desc","Descrição",.Fill,.Fill,head)
+            } else {
+                v.text_box("time","Horário",.Fixed(when),.Fill,head)
+                v.text_box("total","Total",.Fixed(duration),.Fill,head)
+                v.text_box("client","Cliente",.Fixed(client),.Fill,head)
+                if wide { v.text_box("project","Projeto",.Fixed(project),.Fill,head) }
+                v.text_box("desc","Descrição",.Fill,.Fill,head)
+                if wide { v.text_box("extra","Extra",.Fixed(extra),.Fill,head) }
+                if !queue { v.text_box("posted",if dense { "✓" } else { "Lançado" },.Fixed(if dense { 32.0*z } else { 70.0*z }),.Fill,head) }
+            }
+        }
+        v.scroll("entries",ui.Box { h: .Fill }) { mut v =>
+            if book.page == 0 {
+                for date in book.notes.keys() {
+                    let mark = book.notes.get_cloned(date) ?? ""
+                    v.row("mark-$date",ui.Box { h: .Fixed(22.0*z) }) { mut v =>
+                        v.on_click(.HourAction("day-$date",0))
+                        v.text("title","${hour_day(date)}   $mark",t.h)
+                    }
+                }
+            }
+            let day = ""
+            for i in 0..book.rows.len() {
+                let row = book.rows[i]
+                if !hour_visible(row,book.page,term) { continue }
+                if suggested {
+                    v.row_ix(i,ui.Box { style: if row.selected { chosen } else { plain }, h: .Fixed(23.0*z), align: .Center }) { mut v =>
+                        v.on_click(.HourAction("check",i))
+                        v.text_box("date","  ${row.day}",.Fixed(83.0*z),.Hug,t.normal)
+                        v.text_box("time","  ${row.period}",.Fixed(96.0*z),.Hug,t.normal)
+                        v.text_box("duration","  ${hhmm(row.minutes)}",.Fixed(49.0*z),.Hug,t.normal)
+                        if wide { v.text_box("source",if row.origin == "scriba" { "  Call" } else { "  ${row.origin}" },.Fixed(63.0*z),.Hug,t.normal) }
+                        v.text_box("client",if row.known { "  ${row.client}" } else { "  ? ${row.client}" },.Fixed(if wide { 120.0*z } else { 88.0*z }),.Hug,if row.known { t.normal } else { t.warning })
+                        if wide { v.text_box("os",if row.project.is_empty() { "  ? sem OS" } else { "  ${row.project}" },.Fixed(70.0*z),.Hug,if row.project.is_empty() { t.warning } else { t.normal }) }
+                        v.text_box("description","  ${row.note}",.Fill,.Hug,t.normal)
+                    }
+                    continue
+                }
+                if row.day != day {
+                    day = row.day.clone()
+                    let total = sums.get_cloned(day) ?? 0
+                    v.row("day-$i",ui.Box { h: .Fixed(22.0*z), align: .Center }) { mut v =>
+                        v.button_box("arrow",if row.folded { "▸" } else { "▾" },.Fixed(24.0*z),.Fill,triangle,.HourAction("fold",i))
+                        v.col("date",ui.Box { w: .Fixed(when-24.0*z) }) { mut v =>
+                            v.on_click(.HourAction("fold",i))
+                            v.text("name",hour_day(day),t.h)
+                        }
+                        if !queue {
+                            v.text_box("sum","  ${hhmm(total)}",.Fill,.Hug,t.h)
+                            if total > 0 {
+                                v.button_box("mark",if pending.get_cloned(day).is_some() { "" } else { "✓" },.Fixed(16.0*z),.Fixed(16.0*z),tick,.HourAction("post-day",i))
+                                v.text_box("end","",.Fixed(if dense { 8.0*z } else { 48.0*z }),.Hug,t.normal)
+                            }
+                        }
+                    }
+                }
+                if row.folded { continue }
+                let ink = if row.suggested { t.warning } else { t.normal }
+                v.row_ix(i,ui.Box { h: .Fixed(22.0*z), align: .Center }) { mut v =>
+                    v.row("period",ui.Box { w: .Fixed(when), align: .Center, gap: 6.0*z }) { mut v =>
+                        if !dense { v.text_box("indent","",.Fixed(39.0*z),.Hug,ink) }
+                        if queue { v.button_box("select",if row.selected { "✓" } else { "" },.Fixed(16.0*z),.Fixed(16.0*z),tick,.HourAction("check",i)) }
+                        v.text("value",row.period,ink)
+                    }
+                    v.text_box("total","  ${hhmm(row.minutes)}",.Fixed(duration),.Hug,ink)
+                    v.text_box("client","  ${row.client}",.Fixed(client),.Hug,ink)
+                    if wide { v.text_box("project","  ${row.project}",.Fixed(project),.Hug,ink) }
+                    v.text_box("description","  ${row.note}",.Fill,.Hug,ink)
+                    if wide { v.text_box("extra",if row.extra { "  Sim" } else { "" },.Fixed(extra),.Hug,ink) }
+                    if !queue {
+                        v.row("state",ui.Box { w: .Fixed(if dense { 32.0*z } else { 70.0*z }), align: .Center, gap: 6.0*z }) { mut v =>
+                            v.text_box("pad","",.Fixed(z),.Hug,ink)
+                            v.button_box("posted",if row.posted { "✓" } else { "" },.Fixed(16.0*z),.Fixed(16.0*z),tick,if row.suggested { Event.HourPage(1) } else { Event.Mark(i,false) })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn month_view(d: Desk, mut v: ui.View<Event>, t: Ink) {
     let book = d.work
     let accepted: i64 = 0
@@ -119,81 +453,111 @@ fn month_view(d: Desk, mut v: ui.View<Event>, t: Ink) {
             if row.posted { sent += row.minutes } else { pending += 1 }
         }
     }
-    let tabs = ["Apontamentos","Sugestões ($proposed)","A lançar ($pending)","Cadastro","Relatório"]
-    v.row("tabs",ui.Box { gap: 2.0 }) { mut v =>
-        for i in 0..tabs.len() { v.button_styled("tab-$i",tabs[i],if i == book.page { t.selected } else { t.tab },.HourPage(i)) }
-        v.space()
-        v.button_styled("back","Voltar",t.gear,.Go(.Home))
+    let z = d.zoom.to_f32()
+    let wide = v.width() >= 700.0*z
+    let dense = v.width() < 540.0*z
+    let height = 30.0*z
+    let tabs = if dense { ["Horas","Sugeridas","A lançar","Cadastro"] } else { ["Apontamentos","Sugestões ($proposed)","A lançar ($pending)","Cadastro"] }
+    let widths = [108.0f32,100.0,90.0,76.0]
+    v.row("tabs",ui.Box { h: .Fixed(29.0*z), gap: 2.0*z, align: .Center }) { mut v =>
+        for i in 0..tabs.len() {
+            v.button_box("tab-$i",tabs[i],if dense { .Fill } else { .Fixed(widths[i]*z) },.Fill,if i == book.page { t.selected } else { t.tab },.HourPage(i))
+        }
+        if !dense { v.space() }
+        v.button_box("tools",if book.tools { "×" } else { "⋯" },.Fixed(28.0*z),.Fill,t.gear,.HourAction("tools",0))
+        v.button_box("back","‹",.Fixed(24.0*z),.Fill,t.gear,.Go(.Home))
     }
-    v.key(.Escape,ui.Mods {},.Go(.Home))
+    v.key(.Escape,ui.Mods {},if book.editing.is_empty() { Event.Go(.Home) } else { Event.HourAction("cancel",0) })
     if !d.hours { v.text_box("disabled","Ative o apontamento de horas nas configurações.",.Fill,.Hug,t.muted)
         return
     }
-    if book.page == 3 {
-        registry_view(book.registry,mut v,t)
+    if !book.editing.is_empty() {
+        hour_editor(d,mut v,t)
         return
     }
-    v.row("bar",ui.Box { gap: 5.0, align: .Center }) { mut v =>
-        field_input(d,mut v,t,7,"Mês (AAAA-MM)")
-        v.button_styled("list","Listar",t.btn,.Go(.Hours))
-        v.button_styled("add","Adicionar…",t.primary,.Go(.Add))
-        v.button_styled("sync","Sincronizar",t.btn,.Run("sync"))
-    }
-    v.field("search","Filtrar por cliente, projeto ou descrição",book.filter,ui.FieldSpec { style: t.field }) { move s => Event.HourFilter(move s) }
     let term = std.text.lower(book.filter.trim())
-    if book.page == 4 {
-        v.scroll("report",ui.Box { h: .Fill, style: t.field, gap: 8.0 }) { mut v =>
-            v.text("title","Horas confirmadas por cliente e projeto",t.h)
-            if book.summary.is_empty() { v.text("none","Sem apontamentos confirmados neste mês.",t.muted) }
-            for i in 0..book.summary.len() {
-                let g = book.summary[i]
-                if !term.is_empty() && !std.text.lower(g.label).contains(term) { continue }
-                v.col_ix(i,ui.Box { gap: 4.0, style: t.band }) { mut v =>
-                    v.text_box("name",g.label,.Fill,.Hug,t.h)
-                    v.text_box("amount","Total ${hhmm(g.minutes)}   ·   extras ${hhmm(g.extra)}   ·   lançado ${hhmm(g.sent)}   ·   a lançar ${hhmm(g.minutes-g.sent)}",.Fill,.Hug,t.normal)
+    let frame = v.style(ui.Style { pad: ui.Insets { left: 5.0*z, right: 5.0*z, top: 2.0*z, bottom: 6.0*z } })
+    v.col("body",ui.Box { h: .Fill, gap: 6.0*z, style: frame }) { mut v =>
+        if book.tools {
+            v.row("tools",ui.Box { gap: 5.0*z }) { mut v =>
+                v.button_styled("backup","Backup",t.btn,.Run("backup"))
+                v.button_styled("export","Exportar XLSX",t.btn,.Run("export"))
+                v.button_styled("sync","Sincronizar",t.btn,.Run("sync"))
+                v.button_styled("report","Relatório",if book.page==4 { t.selected } else { t.btn },.HourPage(4))
+            }
+            v.row("import",ui.Box { gap: 5.0*z }) { mut v =>
+                field_input(d,mut v,t,13,"Planilha .xlsx")
+                v.button_styled("import","Importar",t.btn,.Run("import"))
+            }
+        }
+        if book.page == 3 { registry_view(d,mut v,t,z)
+            return
+        }
+        if book.page == 0 || book.page == 4 {
+            v.row("bar",ui.Box { h: .Fixed(34.0*z), gap: 6.0*z, align: .Center }) { mut v =>
+                v.button_box("prev","⌄",.Fixed(35.0*z),.Fill,t.gear,.HourAction("month",0))
+                v.button_box("month","${d.inputs[7]}           ▾",.Fixed(110.0*z),.Fill,t.field,.HourAction("menu",0))
+                v.button_box("next","⌃",.Fixed(35.0*z),.Fill,t.gear,.HourAction("month",1))
+                v.space()
+                v.button_box("add","✎ Adicionar…",.Fixed(114.0*z),.Fixed(height),t.primary,.Go(.Add))
+                v.button_box("day","Marcar dia…",.Fixed(99.0*z),.Fixed(height),t.btn,.HourAction("day",book.rows.len()))
+            }
+            if book.months {
+                v.row("custom",ui.Box { gap: 6.0*z }) { mut v =>
+                    field_input(d,mut v,t,7,"AAAA-MM")
+                    v.button_styled("list","Listar",t.btn,.HourAction("list",0))
+                }
+                v.scroll("months",ui.Box { h: .Fixed(124.0*z), style: t.border }) { mut v =>
+                    for i in 0..24 {
+                        let option = hour_shift(d.inputs[7],-i.to_i64()) catch { _ => "" }
+                        if !option.is_empty() { v.button_box("m-$i",option,.Fill,.Fixed(24.0*z),t.gear,.HourAction("jump",i)) }
+                    }
                 }
             }
+        } else {
+            let info = if book.page == 1 { "Reuniões processadas e blocos de trabalho do Claude Code viram sugestões - revise, ajuste, agrupe e confirme. Em destaque = cliente não cadastrado" }
+                else { "Confirmados ainda não lançados no seu sistema de horas (Multi Dados etc.) - marque o que você já lançou lá." }
+            v.text_box("info",info,.Fill,if wide { .Fixed(16.0*z) } else { .Hug },t.caption)
         }
-    } else {
-    v.scroll("entries",ui.Box { h: .Fill, style: t.field, gap: 5.0 }) { mut v =>
-        let wide = v.width() > 700.0
-        v.row("header",ui.Box { gap: 6.0 }) { mut v =>
-            v.text_box("time","Horário",.Fixed(96.0),.Hug,t.h)
-            v.text_box("total","Total",.Fixed(43.0),.Hug,t.h)
-            v.text_box("client","Cliente",.Fixed(113.0),.Hug,t.h)
-            if wide { v.text_box("project","Projeto",.Fixed(92.0),.Hug,t.h) }
-            v.text_box("desc","Descrição",.Fill,.Hug,t.h)
-            v.text("posted","Lançado",t.h)
-        }
-        let day = ""
-        for i in 0..book.rows.len() {
-            let row = book.rows[i]
-            if book.page == 1 && !row.suggested || book.page == 2 && (row.posted || row.suggested) { continue }
-            if !term.is_empty() && !std.text.lower(row.client).contains(term) && !std.text.lower(row.project).contains(term) && !std.text.lower(row.note).contains(term) { continue }
-            if row.day != day { day = row.day.clone()
-                v.text("day-$i",day,t.h)
-            }
-            let style = if row.suggested { t.warning } else { t.normal }
-            v.row_ix(i,ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                v.text_box("time",row.period,.Fixed(96.0),.Hug,style)
-                v.text_box("total",hhmm(row.minutes),.Fixed(43.0),.Hug,style)
-                v.text_box("client",row.client,.Fixed(113.0),.Hug,style)
-                if wide { v.text_box("project",row.project,.Fixed(92.0),.Hug,style) }
-                v.text_box("note",if row.extra { "${row.note} (extra)" } else { row.note.clone() },.Fill,.Hug,style)
-                if row.suggested {
-                    v.button_styled("accept","✓",t.gear,.Mark(i,false))
-                    v.button_styled("dismiss","×",t.gear,.Mark(i,true))
-                } else { v.button_styled("posted",if row.posted { "☑" } else { "☐" },t.gear,.Mark(i,false)) }
+        if book.tools || !book.filter.is_empty() {
+            v.row("filters",ui.Box { gap: 6.0*z }) { mut v =>
+                v.field("search","Filtrar por cliente, projeto ou descrição",book.filter,ui.FieldSpec { style: t.field }) { move s => Event.HourFilter(move s) }
+                v.button_styled("list","Listar",t.btn,.HourAction("list",0))
             }
         }
-    }
-    }
-    v.text("summary","Mês ${hhmm(accepted)}   ·   lançado ${hhmm(sent)}   ·   a lançar ${hhmm(accepted-sent)}   ·   sugestões ${hhmm(suggestions)}",t.muted)
-    v.row("actions",ui.Box { gap: 5.0 }) { mut v =>
-        v.button_styled("backup","Backup",t.btn,.Run("backup"))
-        v.button_styled("export","Exportar XLSX",t.btn,.Run("export"))
-        field_input(d,mut v,t,13,"Planilha .xlsx")
-        v.button_styled("import","Importar",t.btn,.Run("import"))
+        if book.page == 4 {
+            v.scroll("report",ui.Box { h: .Fill, style: t.field, gap: 8.0 }) { mut v =>
+                v.text("title","Horas confirmadas por cliente e projeto",t.h)
+                if book.summary.is_empty() { v.text("none","Sem apontamentos confirmados neste mês.",t.muted) }
+                for i in 0..book.summary.len() {
+                    let g = book.summary[i]
+                    if !term.is_empty() && !std.text.lower(g.label).contains(term) { continue }
+                    v.col_ix(i,ui.Box { gap: 4.0, style: t.band }) { mut v =>
+                        v.text_box("name",g.label,.Fill,.Hug,t.h)
+                        v.text_box("amount","Total ${hhmm(g.minutes)}   ·   extras ${hhmm(g.extra)}   ·   lançado ${hhmm(g.sent)}   ·   a lançar ${hhmm(g.minutes-g.sent)}",.Fill,.Hug,t.normal)
+                    }
+                }
+            }
+        } else {
+            hour_table(d,mut v,t,term)
+        }
+        if book.page == 1 {
+            v.row("suggestions",ui.Box { gap: 6.0*z, h: .Fixed(31.0*z) }) { mut v =>
+                v.button_box("accept","Aceitar",if wide { .Fixed(72.0*z) } else { .Fill },.Fill,t.primary,.HourAction("accept",0))
+                v.button_box("edit",if wide { "Editar e aceitar…" } else { "Editar" },if wide { .Fixed(120.0*z) } else { .Fill },.Fill,t.btn,.HourAction("edit",0))
+                v.button_box("group",if wide { "Agrupar e aceitar…" } else { "Agrupar" },if wide { .Fixed(133.0*z) } else { .Fill },.Fill,t.btn,.HourAction("group",0))
+                v.button_box("discard","Descartar",if wide { .Fixed(84.0*z) } else { .Fill },.Fill,t.btn,.HourAction("reject",0))
+                v.button_box("register",if wide { "Cadastrar cliente…" } else { "Cliente" },if wide { .Fixed(130.0*z) } else { .Fill },.Fill,t.btn,.HourAction("client",0))
+                v.button_box("open",if wide { "Abrir reunião" } else { "Abrir" },if wide { .Fixed(103.0*z) } else { .Fill },.Fill,t.btn,.HourAction("open",0))
+            }
+        } else if book.page == 2 {
+            v.row("pending",ui.Box { gap: 6.0*z, h: .Fixed(31.0*z) }) { mut v =>
+                v.button_box("post","Marcar selecionados como lançados",.Fixed(228.0*z),.Fill,t.primary,.HourAction("post",0))
+                v.button_box("export","Exportar Excel do mês…",.Fixed(158.0*z),.Fill,t.btn,.Run("export"))
+            }
+        } else {
+            v.text_box("summary","${d.inputs[7]}: total ${hhmm(accepted)}  ·  lançado ${hhmm(sent)}  ·  a lançar ${hhmm(accepted-sent)}  ·  sugestões ${hhmm(suggestions)}",.Fill,.Fixed(18.0*z),t.caption)
+        }
     }
 }
 
@@ -230,4 +594,27 @@ test "report excludes suggestions and splits projects, extras and pending time" 
     lines.push(row.clone())
     let result = hour_report(lines)
     assert result.len() == 2 && result[0].minutes == 120 && result[0].sent == 60 && result[0].extra == 60 && result[1].minutes == 60
+}
+
+test "worklog calendar and selection transactions" {
+    assert hour_day("2026-07-14") == "ter 14/07"
+    assert (hour_shift("2026-12",1) catch { _ => "" }) == "2027-01"
+    assert (hour_shift("2026-01",-1) catch { _ => "" }) == "2025-12"
+    provide { std.Unsafe, Sql } {
+        let db = database(":memory:",6) catch { _ => 0 }
+        assert db != 0
+        defer { let _ = Sql.close(db) }
+        assert (try ledger_init(db)).is_ok()
+        assert (try exec(db,"INSERT INTO entries(work_date,start_time,end_time,minutes,status,created_at,updated_at) VALUES('2026-07-01','10:00','11:00',60,'suggested','a','b'),('2026-07-01','11:00','12:00',60,'suggested','a','b')")).is_ok()
+        let b = Worklog {}
+        assert (try load_month(mut b,db,"2026-07")).is_ok()
+        let fields: Vec<str> = ["","2026-07-01","10:00","12:00","Acme","MM03","Reuniões"]
+        assert (try save_hour_choices(db,"save",b.rows,fields,"c")).is_ok()
+        assert (try save_hour_choices(db,"reject",b.rows,fields,"d")).is_err()
+        assert (try load_month(mut b,db,"2026-07")).is_ok()
+        assert b.rows.len() == 1 && !b.rows[0].suggested && b.rows[0].minutes == 120
+        assert (try save_hour_choices(db,"post",b.rows,fields,"d")).is_ok()
+        assert (try load_month(mut b,db,"2026-07")).is_ok()
+        assert b.rows[0].posted
+    }
 }

@@ -3,7 +3,7 @@ namespace scriba_cli
 struct StreamCursor {
     frame: u64 = 0
     offset: f64 = 0.0
-    tiny: TinyTrack = TinyTrack {}
+    tiny: TinyLive = TinyLive {}
     last: str = ""
 }
 
@@ -25,7 +25,7 @@ fn quiet_cut(samples: [f32]) -> u64 {
 
 // The recorder patches RIFF sizes periodically. Use only complete PCM frames
 // already present on disk, never the advertised length of a file still growing.
-fn next_audio(path: str, compact: bool, mut cursor: StreamCursor, mut rate: u64) -> Vec<f32>
+fn next_audio(path: str, compact: bool, flush: bool, mut cursor: StreamCursor, mut rate: u64) -> Vec<f32>
     needs { std.sys.Fs } fails { SpeechError } {
     let st = std.sys.Fs.lstat(path) catch { _ => fail .Read }
     if st.kind != .File { fail .Audio }
@@ -39,33 +39,45 @@ fn next_audio(path: str, compact: bool, mut cursor: StreamCursor, mut rate: u64)
     if rate < 8000 || rate > 384000 || channels == 0 || channels > 32 { fail .Audio }
     let stride = channels*2
     let available = (st.len-44)/stride
-    if available < cursor.frame+rate*(if compact { 1 } else { 5 }) { return [] }
-    let seconds = std.num.min((available-cursor.frame)/rate,if compact { 4 } else { 12 })
+    if available < cursor.frame { fail .Audio }
+    if compact {
+        // Regular packets are exact 200 ms at common capture rates. On stop
+        // consume all remaining complete frames, including the fractional tail.
+        let packet = if rate%5 == 0 { rate/5 } else { rate }
+        let left = std.num.min(available-cursor.frame,rate)
+        let count = if flush { left } else { left/packet*packet }
+        if count == 0 { return [] }
+        let raw = std.sys.Fs.read_exact_at(fd,44+cursor.frame*stride,count*stride) catch { _ => fail .Read }
+        let data = Vec.filled<f32>(count*16000/rate,0.0)
+        if !scriba.resample_pcm(raw,rate,channels,mut data) { fail .Audio }
+        cursor.frame += count
+        return data
+    }
+    if available < cursor.frame+rate*5 { return [] }
+    let seconds = std.num.min((available-cursor.frame)/rate,12)
     let data = Vec.filled<f32>(seconds*16000,0.0)
     for sec in 0..seconds {
         let raw = std.sys.Fs.read_exact_at(fd,44+(cursor.frame+sec*rate)*stride,rate*stride) catch { _ => fail .Read }
         if !scriba.resample_pcm(raw,rate,channels,mut data[sec*16000..(sec+1)*16000]) { fail .Audio }
     }
-    let count = if compact { data.len() } else { quiet_cut(data) }
+    let count = quiet_cut(data)
     cursor.frame += count*rate/16000
     if count == data.len() { return data }
     data.slice(0,count)
 }
 
-fn live_infer(b: Backend, ctx: u64, m: Compact, s: Speech, mut cursor: StreamCursor,
+fn live_infer(b: Backend, ctx: u64, m: Compact, api: TinyLiveApi, s: Speech, mut cursor: StreamCursor,
               path: str, who: str, mut lines: Timeline, flush: bool) -> bool
     needs { Decoder, Tiny, std.Unsafe, std.sys.Fs } fails { SpeechError } {
     if !exists(path) { return false }
     let rate: u64 = 16000
     let first = cursor.frame
-    let pcm = next_audio(path,s.compact,mut cursor,mut rate)?
+    let pcm = next_audio(path,s.compact,flush,mut cursor,mut rate)?
     let duration = cursor.frame.to_f64()/rate.to_f64()
     let base = first.to_f64()/rate.to_f64()
     if s.compact {
-        if !pcm.is_empty() { push_tiny(m,s,mut cursor.tiny,pcm)? }
-        if cursor.tiny.file != 0 {
-            if flush && pcm.is_empty() { Tiny.call(m.finish,cursor.tiny.file) }
-            drain_tiny(m,mut cursor.tiny,duration,who,cursor.offset,mut lines)?
+        if !pcm.is_empty() || flush {
+            feed_tiny_live(api,m,s,mut cursor.tiny,pcm,duration,who,cursor.offset,mut lines,flush && pcm.is_empty())?
         }
         return !pcm.is_empty()
     }
@@ -113,6 +125,7 @@ fn stream_preview(folder: str, test_model: str)
     defer { let _ = Library.unload(b.lib) }
     let m = if s.compact { load_tiny(s,b.cores)? } else { Compact {} }
     defer { close_tiny(m) }
+    let api = if s.compact { tiny_live_api(m)? } else { TinyLiveApi {} }
     let ctx: u64 = 0
     if !s.compact {
         if b.available != "cpu" && (s.device == "auto" || s.device == b.available) { ctx = Decoder.open(b.open,terminated(s.model),1) }
@@ -120,12 +133,19 @@ fn stream_preview(folder: str, test_model: str)
         if ctx == 0 { fail .Infer }
     }
     defer { if ctx != 0 { Decoder.close(b.close,ctx) } }
+    let snapshots = [std.path.join(folder,"mic.live.partial.json"),std.path.join(folder,"loopback.live.partial.json")]
+    for path in snapshots { if exists(path) { fail .Save } }
     let a = std.sys.Fs.open(std.path.join(folder,"mic.live.jsonl"),.ReadWriteCreateNew) catch { _ => fail .Save }
     defer { std.sys.Fs.close(move a) catch { _ => () } }
     let z = std.sys.Fs.open(std.path.join(folder,"loopback.live.jsonl"),.ReadWriteCreateNew) catch { _ => fail .Save }
     defer { std.sys.Fs.close(move z) catch { _ => () } }
     let tracks: Vec<StreamCursor> = [StreamCursor {}, StreamCursor {}]
-    defer { for j in 0..2u64 { if tracks[j].tiny.file != 0 { Tiny.call(m.free_file,tracks[j].tiny.file) } } }
+    defer {
+        for j in 0..2u64 {
+            if tracks[j].tiny.handle != 0 { Tiny.call(api.release,tracks[j].tiny.handle) }
+            if !tracks[j].tiny.published.is_empty() { std.sys.Fs.remove(snapshots[j]) catch { _ => () } }
+        }
+    }
     let meta = std.path.join(folder,"meta.json")
     let source = read_object(meta) catch { _ => fail .Read }
     let json = std.json.Cursor.new(source)
@@ -146,18 +166,28 @@ fn stream_preview(folder: str, test_model: str)
             if finished[i] { continue }
             let lines = Timeline {}
             let path = std.path.join(folder,"${names[i]}.wav")
-            let more = live_infer(b,ctx,m,s,mut tracks[i],path,if i == 0 { "Eu" } else { "Participantes" },mut lines,stopping || testing)?
+            let more = live_infer(b,ctx,m,api,s,mut tracks[i],path,if i == 0 { "Eu" } else { "Participantes" },mut lines,stopping || testing)?
             if more { worked = true }
             else if stopping || testing { finished[i] = true }
+            // Retire the old hypothesis before appending its confirmed text.
+            if !tracks[i].tiny.published.is_empty() && (!lines.turns.is_empty() || tracks[i].tiny.partial.is_empty()) {
+                std.sys.Fs.remove(snapshots[i]) catch { _ => fail .Save }
+                tracks[i].tiny.published = ""
+            }
             for t in lines.turns {
                 let bytes = std.bytes.of_str("${std.json.encode(t)}\n")
                 if i == 0 { std.sys.Fs.write_all(a,bytes) catch { _ => fail .Save } }
                 else { std.sys.Fs.write_all(z,bytes) catch { _ => fail .Save } }
             }
+            if tracks[i].tiny.partial != tracks[i].tiny.published {
+                store_text(snapshots[i],tracks[i].tiny.partial) catch { _ => fail .Save }
+                let copy = tracks[i].tiny.partial.clone()
+                tracks[i].tiny.published = copy
+            }
         }
-        if (finished[0] && finished[1]) || (stopping && !testing) { break }
+        if finished[0] && finished[1] { break }
         if worked { last = std.sys.Clock.now() }
-        else { std.sys.Clock.sleep(std.time.millis(300)) }
+        else { std.sys.Clock.sleep(std.time.millis(if s.compact { 100 } else { 300 })) }
     }
 }
 
@@ -180,6 +210,8 @@ fn live_worker(queue: std.sync.Channel<str>, messages: std.sync.Channel<Vec<str>
 fn preview_length(folder: str) -> u64 needs { std.sys.Fs } {
     let length: u64 = 0
     for name in ["mic","loopback"] {
+        // Revisions can have the same byte count, including punctuation-only edits.
+        if exists(std.path.join(folder,"$name.live.partial.json")) { return std.u64.MAX }
         let st = std.sys.Fs.lstat(std.path.join(folder,"$name.live.jsonl")) catch { _ => continue }
         if st.kind == .File { length += st.len }
     }
@@ -198,12 +230,15 @@ fn preview_tail(folder: str) -> Vec<str> needs { std.sys.Fs } {
         let bytes = std.sys.Fs.read_exact_at(fd,st.len-size,size) catch { _ => continue }
         live_rows(mut rows,bytes,if name == "mic" { "Eu" } else { "Participantes" })
     }
+    live_partial(mut rows,std.path.join(folder,"mic.live.partial.json"),"Eu")
+    live_partial(mut rows,std.path.join(folder,"loopback.live.partial.json"),"Participantes")
     rows.sort_by(|a,b| if a.start < b.start { .Less } else if a.start > b.start { .Greater } else { .Equal })
     let out = Vec.new<str>()
     let first = if rows.len() > 5 { rows.len()-5 } else { 0 }
     for i in first..rows.len() {
         let row = rows[i]
-        out.push("${clock_text((row.start*1000.0).to_i64())}  ${row.who} · ${row.text}")
+        let marker = if row.partial { " …" } else { "" }
+        out.push("${clock_text((row.start*1000.0).to_i64())}  ${row.who} · ${row.text}$marker")
     }
     out
 }

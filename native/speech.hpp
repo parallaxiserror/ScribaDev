@@ -31,6 +31,7 @@ struct LiveLine {
     QString stream;  // "mic" or "loopback"
     double start = 0., end = 0.;
     QString text;
+    bool partial = false;
 };
 
 QList<LiveLine> readLiveLines(const QString& folder,const SpeechOptions& opts);

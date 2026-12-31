@@ -4,7 +4,7 @@ namespace scriba_cli
 // recursively delete user content, follow links, or move the export directory.
 fn known_output(name: str) -> bool {
     let base = if name.ends_with(".bak") { name[0..name.len()-4].clone() } else { name.clone() }
-    for file in ["mic.wav","mic.opus","mic.flac","mic.live.jsonl","loopback.wav","loopback.opus","loopback.flac",
+    for file in ["mic.live.partial.json","loopback.live.partial.json","mic.wav","mic.opus","mic.flac","mic.live.jsonl","loopback.wav","loopback.opus","loopback.flac",
         "loopback.live.jsonl","notas.md","resumo.md","transcript.json","voices.json","process.log","pipeline.log","state.json","meta.json"] {
         if base == file { return true }
     }

@@ -5,7 +5,7 @@ param(
     [Parameter(Mandatory)][string]$Frames150,
     [string]$Reference="build/ui-four/cpp",
     [string]$Output="dist/Blood-r7-comparacao.html",
-    [ValidateSet("r7","r9")][string]$Revision="r7"
+    [ValidateSet("r7","r9","r10")][string]$Revision="r7"
 )
 $ErrorActionPreference='Stop'
 Push-Location (Join-Path $PSScriptRoot '../..')
@@ -13,7 +13,8 @@ try {
     $rows=foreach($scale in 100,150) {
         $frames=if($scale -eq 100){$Frames100}else{$Frames150}
         $qt=if($scale -eq 100){"$Reference/reference"}else{"$Reference/scale-1.5/reference"}
-        foreach($line in Import-Csv "$PSScriptRoot/visual21-$scale.csv") {
+        $version=if($Revision -eq "r10"){24}else{21}
+        foreach($line in Import-Csv "$PSScriptRoot/visual$version-$scale.csv") {
             $path="$($line.Theme)/$($line.Scene).png"
             if($line.Status -notin 'different','identical'){throw $path}
             $pair=foreach($folder in $qt,$frames){

@@ -195,21 +195,31 @@ fn apply_labels(folder: str, labels: Roster) needs { std.sys.Env, std.sys.Fs, st
 }
 
 fn voice_editor(d: Desk, mut v: ui.View<Event>, t: Ink) {
-    v.text_box("help","Confirme apenas os nomes que reconhece. As vozes confirmadas serão aprendidas e a nota será corrigida.",.Fill,.Hug,t.muted)
-    v.scroll("people",ui.Box { h: .Fill, gap: 7.0 }) { mut v =>
+    let z = d.zoom.to_f32()
+    let narrow = v.width() < 380.0*z
+    v.text("title","Rotular participantes",t.subheading)
+    v.text_box("help","Revise o nome de cada voz e MARQUE o check só nas que tiver certeza — só as marcadas são salvas. O ScribaDev aprende as marcadas e corrige esta nota na hora. Uma voz que não era ninguém (a separação às vezes divide uma pessoa em várias) pode ser removida no × à direita.",.Fill,.Hug,t.muted)
+    v.scroll("people",ui.Box { h: .Fill, gap: 6.0*z }) { mut v =>
         for i in 0..d.roster.rows.len() {
             let row = d.roster.rows[i]
-            v.row_ix(i,ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-                v.text_box("name",row.old,.Fixed(115.0),.Hug,t.h)
+            v.row_ix(i,ui.Box { align: .Center, gap: 6.0*z }) { mut v =>
+                v.text_box("name",row.old,.Fixed(if narrow { 85.0*z } else { 120.0*z }),.Hug,t.h)
                 if !row.removed {
-                    v.field("person","Nome desta pessoa",row.current,ui.FieldSpec { style: t.field }) { move name => Event.Rename(i,move name) }
-                    v.button_styled("confirm",if row.confirmed { "✓ Confirmado" } else { "Confirmar" },t.btn,.Confirm(i))
-                }
-                v.button_styled("remove",if row.removed { "Desfazer" } else { "×" },t.btn,.Remove(i))
+                    v.field("person","nome desta pessoa",row.current,ui.FieldSpec { style: t.field, h: .Fixed(34.0*z) }) { move name => Event.Rename(i,move name) }
+                    let status = if row.confirmed { "✓ Confirmado" } else if row.current.is_empty() { "Confirmar" } else { "Palpite" }
+                    v.button_box("check",if row.confirmed { "✓" } else { " " },.Fixed(20.0*z),.Fixed(20.0*z),t.inset,.Confirm(i))
+                    v.button_box("confirm",status,.Fixed(if narrow { 60.0*z } else { 70.0*z }),.Fixed(32.0*z),t.micro,.Confirm(i))
+                } else { v.space() }
+                v.button_styled("remove",if row.removed { "Desfazer" } else { "×" },t.gear,.Remove(i))
             }
         }
     }
-    v.button_styled("save","Salvar",t.primary,.Labels)
+    v.row("actions",ui.Box { gap: 6.0*z, align: .Center }) { mut v =>
+        v.space()
+        v.button_box("cancel","Cancelar",.Fixed(80.0*z),.Fixed(32.0*z),t.btn,.Go(.Read))
+        v.button_box("save","Salvar",.Fixed(66.0*z),.Fixed(30.0*z),t.primary,.Labels)
+    }
+    v.key(.Escape,ui.Mods {},.Go(.Read))
 }
 
 test "rename two voices simultaneously and keep the words of removed participants" {

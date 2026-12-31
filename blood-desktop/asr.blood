@@ -119,6 +119,7 @@ fn speech_settings(args: Vec<str>) -> Speech needs { Platform, std.sys.Env, std.
         s.threshold = (table.get_float("vad_threshold") ?? 0.0).to_f32()
         s.silence = std.num.clamp(table.get_int("vad_min_silence_ms") ?? 0,0,2147483647).to_i32()
     }
+    if !s.cloud { s.prompt = speech_vocabulary(s.prompt) }
     if cfg.get_table("diarization") is .Some(diar) {
         s.voices.enabled = diar.get_bool("enabled") ?? false
         s.voices.only_ac = diar.get_bool("only_on_ac") ?? true

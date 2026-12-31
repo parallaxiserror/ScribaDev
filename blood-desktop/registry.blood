@@ -141,29 +141,38 @@ fn change_registry(db: u64, view: Registry, op: str, param: str, stamp: str) -> 
     id
 }
 
-fn registry_view(r: Registry, mut v: ui.View<Event>, t: Ink) {
+fn registry_view(d: Desk, mut v: ui.View<Event>, t: Ink,z: f32) {
+    let r = d.work.registry
+    let values = Map.new<str,str>()
+    for line in scriba.theme_text(d.theme,d.system_dark,d.zoom).lines() {
+        let .Some(p) = std.text.find_sub_in(line,0,line.len(),"=") else { continue }
+        values.insert(line[0..p].clone(),line[p+1..line.len()].clone())
+    }
+    let active = v.style(ui.Style { bg: .Some(hue(values,"selection_bg")), pad: ui.Insets.xy(2.0*z,0.0) })
+    let compact = v.width() < 750.0*z
+    let tall = 31.0*z
     let selected = ClientRow { id: "", name: "" }
     for row in r.rows { if row.id == r.selected { selected = row.clone() } }
-    v.row("columns",ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
-        v.col("left",ui.Box { w: .Fill, h: .Fill, gap: 6.0 }) { mut v =>
+    v.row("columns",ui.Box { h: .Fill, gap: 12.0*z }) { mut v =>
+        v.col("left",ui.Box { w: if compact { .Fill } else { .Fixed(377.0*z) }, h: .Fill, gap: 6.0*z }) { mut v =>
             v.scroll("clients",ui.Box { h: .Fill, style: t.border }) { mut v =>
                 for c in r.rows {
-                    v.row(c.id,ui.Box { style: if c.id == r.selected { t.stripe } else { t.band } }) { mut v =>
+                    v.row(c.id,ui.Box { h: .Fixed(17.0*z), style: if c.id == r.selected { active } else { t.flat } }) { mut v =>
                         v.on_click(.Registry("pick",c.id.clone()))
                         v.text("name",if c.active { c.name.clone() } else { "${c.name} (inativo)" },if c.active { t.normal } else { t.muted })
                     }
                 }
             }
             if r.mode.is_empty() {
-                v.row("actions",ui.Box { gap: 4.0 }) { mut v =>
-                    v.button_styled("new","Novo…",t.primary,.Registry("ask","new"))
+                v.row("actions",ui.Box { h: .Fixed(tall), gap: 6.0*z }) { mut v =>
+                    v.button_box("new","Novo…",if compact { .Fill } else { .Fixed(77.0*z) },.Fill,t.primary,.Registry("ask","new"))
                     if !r.selected.is_empty() {
-                        v.button_styled("rename","Renomear…",t.btn,.Registry("ask","rename"))
-                        v.button_styled("toggle",if selected.active { "Desativar" } else { "Ativar" },t.btn,.Registry("toggle",""))
-                        v.button_styled("merge","Mesclar em…",t.btn,.Registry("ask","merge"))
+                        v.button_box("rename","Renomear…",if compact { .Fill } else { .Fixed(96.0*z) },.Fill,t.btn,.Registry("ask","rename"))
+                        v.button_box("toggle",if selected.active { "Desativar" } else { "Ativar" },if compact { .Fill } else { .Fixed(83.0*z) },.Fill,t.btn,.Registry("toggle",""))
+                        v.button_box("merge","Mesclar em…",.Fill,.Fill,t.btn,.Registry("ask","merge"))
                     }
                 }
-                v.button_styled("history","Cadastrar a partir do histórico…",t.btn,.Registry("ask","seed"))
+                v.button_box("history","Cadastrar a partir do histórico…",.Fill,.Fixed(tall),t.btn,.Registry("ask","seed"))
             } else {
                 let title = if r.mode == "merge" { "Transferir apontamentos, projetos e aliases de ${selected.name} para o cliente abaixo e mesclar os cadastros?" }
                     else if r.mode == "seed" { "Cadastrar clientes e projetos dos apontamentos confirmados de todos os meses?" }
@@ -172,31 +181,31 @@ fn registry_view(r: Registry, mut v: ui.View<Event>, t: Ink) {
                 if r.mode != "seed" {
                     v.field("edit","Nome do cliente",r.edit,ui.FieldSpec { style: t.field }) { move s => Event.Registry("edit",move s) }
                 }
-                v.row("buttons",ui.Box { gap: 6.0 }) { mut v =>
+                v.row("buttons",ui.Box { gap: 6.0*z }) { mut v =>
                     v.button_styled("cancel","Cancelar",t.btn,.Registry("ask",""))
                     v.button_styled("save","Confirmar",t.primary,.Registry(r.mode.clone(),""))
                 }
             }
         }
-        v.col("right",ui.Box { w: .Fill, h: .Fill, gap: 6.0 }) { mut v =>
-            v.text("aliases","Aliases (grafias que resolvem para este cliente)",t.normal)
+        v.col("right",ui.Box { w: .Fill, h: .Fill, gap: 6.0*z }) { mut v =>
+            v.text("aliases","Aliases (grafias que resolvem para este cliente):",t.normal)
             v.scroll("names",ui.Box { h: .Fill, style: t.border }) { mut v =>
                 for i in 0..r.names.len() { v.text("name-$i",r.names[i],t.normal) }
             }
-            v.row("alt",ui.Box { gap: 5.0 }) { mut v =>
+            v.row("alt",ui.Box { gap: 6.0*z }) { mut v =>
                 v.field("name","novo alias…",r.alternate,ui.FieldSpec { style: t.field }) { move s => Event.Registry("alt",move s) }
                 v.button_styled("add","Adicionar",t.btn,.Registry("alias",""))
             }
-            v.text("projects","OS/projetos do cliente (clique para ativar ou desativar)",t.normal)
+            v.text("projects","OS/projetos do cliente (clique para ativar ou desativar):",t.normal)
             v.scroll("codes",ui.Box { h: .Fill, style: t.border }) { mut v =>
                 for p in r.projects {
-                    v.row(p.id,ui.Box { style: t.band }) { mut v =>
+                    v.row(p.id,ui.Box { h: .Fixed(17.0*z), style: t.flat }) { mut v =>
                         v.on_click(.Registry("switch",p.id.clone()))
                         v.text("name",if p.active { p.name.clone() } else { "${p.name} (inativa)" },if p.active { t.normal } else { t.muted })
                     }
                 }
             }
-            v.row("project",ui.Box { gap: 5.0 }) { mut v =>
+            v.row("project",ui.Box { gap: 6.0*z }) { mut v =>
                 v.field("code","código (ex.: 123456)…",r.code,ui.FieldSpec { style: t.field }) { move s => Event.Registry("code",move s) }
                 v.field("label","rótulo (opcional)…",r.label,ui.FieldSpec { style: t.field }) { move s => Event.Registry("label",move s) }
                 v.button_styled("add","Adicionar",t.btn,.Registry("project",""))

@@ -8,32 +8,49 @@ fn overlay_enabled(d: Desk) -> bool {
 }
 
 fn pill(d: Desk, mut v: ui.View<Event>, t: Ink, active: bool) {
-    v.row("pill",ui.Box { h: .Fill, w: .Fill, style: t.pill, gap: 4.0, align: .Center }) { mut v =>
+    if active && d.preview_on {
+        v.col("live-pill",ui.Box { h: .Fill, style: t.head }) { mut v =>
+            pill_buttons(d,mut v,t,active)
+            let n = d.live_text.len()
+            v.text_box("partial",if n == 0 { "Transcrição ao vivo…" } else { d.live_text[n-1].clone() },.Fill,.Fill,t.normal)
+            v.on_click(.Compact)
+        }
+    } else { pill_buttons(d,mut v,t,active) }
+}
+
+fn pill_buttons(d: Desk, mut v: ui.View<Event>, t: Ink, active: bool) {
+    let z = d.zoom.to_f32()
+    let icon = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0,0.0)), pad: ui.Insets.zero(), font: ui.Font.sized(15.0*z,0) })
+    v.row("pill",ui.Box { h: .Fixed(44.0*z), w: .Fill, style: t.pill, gap: 4.0*z, align: .Center }) { mut v =>
         v.key(.Hotkey(1),ui.Mods {},.Record)
         v.key(.Hotkey(2),ui.Mods {},.Restart)
         v.key(.Hotkey(3),ui.Mods {},.Shot)
         v.key(.Escape,ui.Mods {},.Compact)
         if active {
             v.text("red","●",t.error)
-            v.text("timer","${two(d.timer/60)}:${two(d.timer%60)}",t.h)
+            v.text("timer","${two(d.timer/60)}:${two(d.timer%60)}",t.subheading)
             v.space()
-            v.button_box("minus","−",.Fixed(22.0),.Fixed(30.0),t.gear,.Count(-1))
-            v.text("count",if d.speakers == 0 { "A" } else { "${d.speakers}" },t.h)
-            v.button_box("plus","+",.Fixed(22.0),.Fixed(30.0),t.gear,.Count(1))
-            v.button_box("shot",if d.timer-d.last_shot < 3 { "✓" } else { "▣" },.Fixed(30.0),.Fixed(30.0),t.gear,.Shot)
-            v.button_box("split","✂",.Fixed(28.0),.Fixed(30.0),t.gear,.Restart)
-            v.button_box("stop","□",.Fixed(28.0),.Fixed(30.0),t.gear,.Record)
+            v.button_box("minus","−",.Fixed(22.0*z),.Fixed(30.0*z),icon,.Count(-1))
+            v.text("count",if d.speakers == 0 { "A" } else { "${d.speakers}" },t.subheading)
+            v.button_box("plus","+",.Fixed(22.0*z),.Fixed(30.0*z),icon,.Count(1))
+            v.button_box("shot",if d.timer-d.last_shot < 3 { "✓" } else { "▣" },.Fixed(30.0*z),.Fixed(30.0*z),icon,.Shot)
+            v.button_box("split","✂",.Fixed(28.0*z),.Fixed(30.0*z),icon,.Restart)
+            v.button_box("stop","□",.Fixed(28.0*z),.Fixed(30.0*z),icon,.Record)
         } else if !d.message.is_empty() && !d.busy {
             v.text("notice","●",t.error)
-            v.text("message",d.message,t.h)
+            v.text("message",d.message,t.subheading)
             v.space()
         } else if d.busy {
-            v.text("busy","●  Processando…",t.warning)
+            v.text("busy","●",t.warning)
+            v.text("job","Transcrevendo…",t.subheading)
             v.space()
         } else {
-            v.button_styled("record","◉  Gravar reunião",t.gear,.Record)
+            v.text("start","◉",t.error)
+            v.on_click(.Record)
+            v.text("record","  Gravar reunião",t.h)
+            v.on_click(.Record)
             v.space()
         }
-        v.button_box("expand","↗",.Fixed(26.0),.Fixed(30.0),t.gear,.Compact)
+        v.button_box("expand","×",.Fixed(26.0*z),.Fixed(30.0*z),icon,.Compact)
     }
 }

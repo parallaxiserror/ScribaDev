@@ -71,10 +71,9 @@ fn read_levels(mut sound: SoundPanel) needs { Audio, Library, std.sys.Clock } {
 }
 
 fn audio_settings(d: Desk, mut v: ui.View<Event>, t: Ink) {
-    let width: f32 = 182.0
+    let width: f32 = 177.0
     let z = d.zoom.to_f32()
-    v.text("group","Áudio",t.muted)
-    v.col("audio",ui.Box { style: t.group_box, gap: 6.0 }) { mut v =>
+    pref_group(mut v,t,z,"audio","Áudio") { mut v =>
         for i in 0..d.form.len() {
             let f = d.form[i]
             if f.table != "audio" || f.tab != 0 || f.key == "auto_retention" { continue }
@@ -91,29 +90,17 @@ fn audio_settings(d: Desk, mut v: ui.View<Event>, t: Ink) {
                 selector(d,mut v,t,slot,f.label,width,values,titles)
             } else if f.key == "archive_format" {
                 selector(d,mut v,t,slot,f.label,width,["opus","flac","wav"],["Opus (~20 MB/h)","FLAC (sem perdas)","WAV (original)"])
-            } else if f.kind == "check" {
-                let on = d.inputs[slot] == "true"
-                v.row_ix(slot,ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                    v.text_box("label",f.label,.Fixed(width*z),.Hug,t.normal)
-                    v.button_styled("check",if on { "✓" } else { "  " },if on { t.selected } else { t.btn },.Edit(slot,if on { "false" } else { "true" }))
-                }
-            } else {
-                v.row_ix(slot,ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                    v.text_box("label",f.label,.Fixed(width*z),.Hug,t.normal)
-                    field_input(d,mut v,t,slot,f.label)
-                }
-                v.text_box("hint-$i",if f.key == "prints_retention_days" { "0 = nunca apagar os prints da call" } else { "0 = nunca arquivar automaticamente" },.Fill,.Hug,t.muted)
-            }
+            } else { pref_control(d,mut v,t,slot,width) }
         }
         if d.session.is_none() {
             v.row("test",ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                v.button_styled("mic",if d.sound.meter.is_some() { "Parar teste" } else { "Testar microfone" },t.btn,.Meter(true,0))
+                pref_button(mut v,"mic",if d.sound.meter.is_some() { "Parar teste" } else { "Testar microfone" },121.0*z,32.0*z,t.btn,.Meter(true,0))
                 if d.sound.meter.is_some() { v.text("notice","Teste de 15 segundos · sem salvar áudio",t.muted) }
             }
         }
         for side in 0..2u64 {
             let peak = if side == 0 { d.sound.local } else { d.sound.remote }
-            v.row_ix(2000+side,ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            v.row_ix(2000+side,ui.Box { align: .Center }) { mut v =>
                 v.text_box("label",if side == 0 { "Eu (microfone)" } else { "Participantes (saída)" },.Fixed(width*z),.Hug,t.normal)
                 v.row("meter",ui.Box { style: t.field, w: .Fill, h: .Fixed(26.0*z), align: .Center }) { mut v =>
                     if d.sound.meter.is_some() {
@@ -124,6 +111,15 @@ fn audio_settings(d: Desk, mut v: ui.View<Event>, t: Ink) {
                 }
             }
         }
+    }
+    pref_group(mut v,t,z,"voices","Diarização (separar vozes)") { mut v =>
+        pref_table(d,mut v,t,"diarization",196.0)
+    }
+    pref_group(mut v,t,z,"archive","Arquivamento automático") { mut v =>
+        pref_control(d,mut v,t,pref_slot(d,"audio","auto_retention"),240.0)
+    }
+    pref_group(mut v,t,z,"ui","Interface e atalhos") { mut v =>
+        pref_table(d,mut v,t,"ui",208.0)
     }
 }
 

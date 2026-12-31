@@ -189,6 +189,15 @@ if(BUILD_TESTING)
             "-Dtiny=${SCRIBA_TINY_TEST_PACKAGE}" "-Dwhisper=${SCRIBA_WHISPER_TEST_DIR}"
             "-Dcodecs=${codecs}" "-Dremote=${remote}" -P "${CMAKE_CURRENT_SOURCE_DIR}/integration.cmake")
         set_tests_properties(desktop-integration PROPERTIES TIMEOUT 360)
+        if(SCRIBA_TINY_TEST_PACKAGE)
+            find_program(SCRIBA_PWSH pwsh)
+            if(SCRIBA_PWSH)
+                add_test(NAME desktop-tiny-live COMMAND "${SCRIBA_PWSH}" -NoProfile -NonInteractive
+                    -File "${CMAKE_CURRENT_SOURCE_DIR}/../tools/test-blood-tiny-live.ps1"
+                    -Exe "${bin}" -Payload "${SCRIBA_TINY_TEST_PACKAGE}")
+                set_tests_properties(desktop-tiny-live PROPERTIES TIMEOUT 240)
+            endif()
+        endif()
     endif()
     set_tests_properties(desktop-layout PROPERTIES PASS_REGULAR_EXPRESSION "UI OK")
 endif()

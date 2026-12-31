@@ -1,27 +1,38 @@
 namespace scriba_cli
 
-struct LogItem { severity: u64, text: str, date: str = "", time: str = "" }
+struct LogItem { debug: bool = false, severity: u64, text: str, date: str = "", time: str = "" }
 struct LogBook {
     rows: Vec<LogItem> = []
     minimum: u64 = 0
     auto: bool = true
     date: str = ""
-    time: str = ""
+    time: str = "00:00"
+    day: bool = false
+    since: bool = false
+    selected: u64 = 0
+    status: str = ""
+}
+
+fn log_date(stamp: str) -> str {
+    if stamp.len() < 10 { return "" }
+    "${stamp[8..10]}/${stamp[5..7]}/${stamp[0..4]}"
 }
 
 fn log_item(line: str) -> Option<LogItem> {
     if line.len() < 21 || line.byte(13) != 58 || line.byte(16) != 58 || (line.byte(4) != 45 && line.byte(2) != 47) { return .None }
     for i in 0..19 { if line.byte(i) >= 128 { return .None } }
-    let date = if line.byte(4) == 45 { "${line[8..10]}/${line[5..7]}/${line[0..4]}" } else { line[0..10].clone() }
+    let date = if line.byte(4) == 45 { log_date(line) } else { line[0..10].clone() }
     let words = std.text.lower(line[19..line.len()].trim().replace("\t"," ")).split(" ")
+    let debug = false
     let level = 0u64
     for w in words {
         if w.is_empty() || w.starts_with(".") || w.starts_with(",") { continue }
+        if w == "debug" { debug = true }
         if w == "warning" || w == "warn" { level = 1 }
         if w == "error" || w == "critical" { level = 2 }
         break
     }
-    .Some(LogItem { text: line.clone(), severity: level, date, time: line[11..16].clone() })
+    .Some(LogItem { text: line.clone(), severity: level, debug, date, time: line[11..16].clone() })
 }
 
 fn parse_log(data: str) -> Vec<LogItem> {
@@ -53,56 +64,259 @@ fn load_log(file: str) -> Vec<LogItem> needs { std.sys.Fs } fails { DbError } {
     parse_log(text)
 }
 
-fn log_matches(row: LogItem, book: LogBook, term: str) -> bool {
-    row.severity >= book.minimum && (book.date.is_empty() || row.date == book.date) &&
-        (book.time.is_empty() || row.time >= book.time) && (term.is_empty() || std.text.lower(row.text).contains(term))
+fn log_matches(row: LogItem, book: LogBook) -> bool {
+    row.severity >= book.minimum && (!book.day || row.date == book.date) &&
+        (!book.since || row.time >= book.time)
+}
+
+fn log_lines(book: LogBook) -> str {
+    let text = ""
+    for row in book.rows {
+        if !log_matches(row,book) { continue }
+        if !text.is_empty() { text.push("\n") }
+        text.push(row.text)
+    }
+    text
+}
+
+// Byte offsets refer to the original UTF-8 text. Unicode lowercasing may
+// expand a code point, so never use offsets from a different byte layout.
+fn log_hits(text: str, term: str) -> Vec<u64> {
+    let hits: Vec<u64> = []
+    if term.is_empty() { return hits }
+    let lower = std.text.lower(text)
+    if lower.len() != text.len() { return hits }
+    let pos = 0u64
+    while pos < lower.len() {
+        let .Some(at) = std.text.find_sub_in(lower,pos,lower.len(),term) else { break }
+        if text.byte(at)&192 != 128 && (at+term.len() >= text.len() || text.byte(at+term.len())&192 != 128) { hits.push(at) }
+        pos = at+term.len()
+    }
+    hits
+}
+
+fn log_option(mut d: Desk, i: u64, text: str) {
+    d.log.status = ""
+    if i == 1 { d.log.auto = !d.log.auto
+        return
+    }
+    if i == 6 || i == 7 {
+        let count = std.num.parse_u64(text) catch { _ => 0 }
+        if count > 0 { d.log.selected = (d.log.selected+if i == 6 { count-1 } else { 1 })%count }
+        return
+    }
+    d.log.selected = 0
+    if i == 0 { d.log.minimum = (d.log.minimum+1)%3 }
+    if i == 2 { d.log.date = text.clone() }
+    if i == 3 { d.log.time = text.clone() }
+    if i == 4 { d.log.day = !d.log.day }
+    if i == 5 { d.log.since = !d.log.since }
+    if i == 8 { d.inputs[8] = text.clone() }
+}
+
+fn show_log_folder(path: str) needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { DbError } {
+    if !std.path.is_abs_in(flavor(),path) || !valid_dir(path) { fail .Query }
+    let root = std.sys.Env.var_non_empty("SystemRoot") ?? "C:/Windows"
+    let exe = if flavor() == .Windows { std.path.join(root,"explorer.exe") } else { "/usr/bin/open" }
+    if !std.path.is_abs_in(flavor(),exe) { fail .Query }
+    let cmd = std.sys.command(exe)
+    cmd.args = [path.clone()]
+    cmd.timeout_ns = 5000000000
+    let result = std.sys.run_bytes(cmd,4096) catch { _ => fail .Query }
+    if result.timed_out || (flavor() == .Posix && result.status != (.Code { code: 0 })) { fail .Query }
+}
+
+// Only aggregate local state. User-entered configuration, log messages and
+// paths are deliberately excluded, as they may contain credentials.
+fn log_diagnostic_bytes(d: Desk) -> Vec<u8> fails { DbError } {
+    let archive = zip.Archive.new()
+    let counts: Vec<u64> = [0,0,0]
+    for item in d.log.rows { counts[item.severity] += 1 }
+    let os = if flavor() == .Windows { "Windows x64" } else { "macOS arm64" }
+    let engine = if d.inputs.len() > 10 && d.inputs[10] == "tinyasr" { "TinyASR" } else { "Whisper" }
+    let lines = "ScribaDev @app_version@ · Blood · $os\nMotor: $engine\nEntradas: ${d.log.rows.len()}\nAvisos: ${counts[1]}\nErros: ${counts[2]}\n"
+    archive.put("diagnostico.txt",std.bytes.of_str(lines),.Deflated) catch { _ => fail .Query }
+    let settings = "[ui]\nzoom = ${d.zoom}\n[timesheet]\nenabled = ${d.hours}\n"
+    archive.put("config.redacted.toml",std.bytes.of_str(settings),.Deflated) catch { _ => fail .Query }
+    archive.put("OFUSCACAO.txt",std.bytes.of_str("Apenas contagens, plataforma e opções de exibição. Revise antes de compartilhar."),.Deflated) catch { _ => fail .Query }
+    archive.to_bytes()
+}
+
+fn log_export(d: Desk, folder: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { DbError } {
+    if !std.path.is_abs_in(flavor(),folder) || !valid_dir(folder) { fail .Query }
+    let path = std.path.join(folder,"scribadev-diagnostico-${std.sys.Clock.now()}.zip")
+    if exists(path) { fail .Query }
+    let data = log_diagnostic_bytes(d)?
+    store_file(path,data.view_of())?
+    path
+}
+
+fn log_command(mut d: Desk, host: u64, action: u64) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, Platform, ui.WindowHost } {
+    if action == 9 {
+        d.log.status = if ui.engine.host_clipboard_write(host,log_lines(d.log)) { "Conteúdo exibido copiado para a área de transferência." } else { "Não foi possível copiar." }
+    }
+    if action == 10 {
+        show_log_folder(profile()) catch { _ => { d.log.status = "Não foi possível abrir a pasta." } }
+    }
+    if action == 11 || action == 12 {
+        let folder = documents()
+        let path = log_export(d,folder) catch { _ => "" }
+        d.log.status = if path.is_empty() { "Não foi possível gravar o diagnóstico." } else { "Diagnóstico salvo: $path" }
+        if action == 11 {
+            open_project_page(true) catch { _ => {
+                d.log.status = "Não foi possível abrir o GitHub. ${d.log.status}"
+                return
+            } }
+            if !path.is_empty() { d.log.status = "Revise o diagnóstico antes de anexar: $path" }
+        } else if !path.is_empty() { show_log_folder(folder) catch { _ => () } }
+    }
+}
+
+fn log_check(mut v: ui.View<Event>, c: Map<str,str>, t: Ink, key: str, checked: bool, label: str, width: f32, z: f32, event: u64) {
+    let color = hue(c,if checked { "ok" } else { "border_strong" })
+    let check = v.style(ui.Style { bg: .Some(hue(c,"field")), border: .Some(color), border_w: 1.6*z, radius: 5.0*z, color: .Some(color), pad: ui.Insets.xy(0.0,1.0*z), font: ui.Font.aligned(15.0*z,ui.FACE_BOLD,.Center) })
+    v.row(key,ui.Box { gap: 7.0*z, w: .Fixed(width*z), align: .Center }) { mut v =>
+        v.button_box("check",if checked { "✓" } else { "" },.Fixed(20.0*z),.Fixed(20.0*z),check,.LogOption(event,""))
+        v.text_box("label",label,.Fill,.Hug,t.normal)
+        v.on_click(.LogOption(event,""))
+    }
 }
 
 fn log_screen(d: Desk, mut v: ui.View<Event>, t: Ink) {
+    let z = d.zoom.to_f32()
+    let c = pref_colors(d.theme,d.system_dark)
     let book = d.log
-    let levels = ["Todos","Avisos+","Erros"]
-    v.row("head",ui.Box { gap: 6.0, align: .Center }) { mut v =>
-        v.button_styled("back","‹",t.btn,.Go(.Home))
-        v.text("title","Log do app",t.deal)
-        v.space()
-        v.button_styled("reload","Atualizar",t.btn,.Go(.Log))
-        v.button_styled("doctor","Diagnóstico",t.btn,.Run("doctor"))
-    }
-    v.row("search",ui.Box { gap: 6.0, align: .Center }) { mut v =>
-        field_input(d,mut v,t,8,"buscar no log...")
-        v.button_styled("auto",if book.auto { "☑  auto-atualizar" } else { "☐  auto-atualizar" },t.btn,.LogOption(1,""))
-    }
-    v.row("filters",ui.Box { gap: 6.0, align: .Center }) { mut v =>
-        v.button_styled("level","Nível: ${levels[book.minimum]}",t.btn,.LogOption(0,""))
-        v.text("day","Dia",t.normal)
-        v.field("date","dd/mm/aaaa",book.date,ui.FieldSpec { style: t.field, w: .Fixed(118.0) }) { move s => Event.LogOption(2,move s) }
-        v.text("since","Hora ≥",t.normal)
-        v.field("time","00:00",book.time,ui.FieldSpec { style: t.field, w: .Fixed(80.0) }) { move s => Event.LogOption(3,move s) }
-    }
+    let levels = ["Tudo","Avisos+","Erros"]
     let term = std.text.lower(d.inputs[8].trim())
     let counts: Vec<u64> = [0,0,0]
     let ids: Vec<u64> = []
+    let total = 0u64
     for i in 0..book.rows.len() {
         let row = book.rows[i]
-        if log_matches(row,book,term) { counts[row.severity] += 1
+        if log_matches(row,book) {
+            counts[row.severity] += 1
             ids.push(i)
+            if !term.is_empty() { total += log_hits(row.text,term).len() }
         }
     }
-    v.text("count","${ids.len()} de ${book.rows.len()} entradas · ${counts[2]} erro(s) · ${counts[1]} aviso(s)",t.muted)
+    let selected = if total > 0 { book.selected%total } else { 0 }
+    let counter = if term.is_empty() { "" } else if total == 0 { "0/0" } else { "${selected+1}/$total" }
+    let title = v.style(ui.Style { color: .Some(hue(c,"text")), font: ui.Font.sized(16.0*z,ui.FACE_BOLD) })
+    let base = v.lookup_style(t.btn)
+    let compact = v.style(ui.Style { pad: ui.Insets.xy(0.0,8.0*z), text_align: .Some(.Center), ..base })
+    let primary = v.lookup_style(t.primary)
+    let action = v.style(ui.Style { pad: ui.Insets.xy(0.0,7.0*z), text_align: .Some(.Center), ..primary })
+    let row = ui.Box { gap: 6.0*z, align: .Center }
+    v.row("head",row) { mut v =>
+        v.text("title","Log do app",title)
+        v.space()
+        v.button_box("copy","⧉",.Fixed(54.0*z),.Fixed(32.0*z),compact,.LogOption(9,""))
+        v.button_box("folder","📁",.Fixed(54.0*z),.Fixed(32.0*z),compact,.LogOption(10,""))
+        v.button_box("diagnose","Diagnóstico",.Fixed(97.0*z),.Fixed(32.0*z),compact,.LogOption(12,""))
+        v.button_box("report","Reportar",.Fixed(82.0*z),.Fixed(30.0*z),action,.LogOption(11,""))
+    }
+    v.row("search",row) { mut v =>
+        v.field("edit-8","buscar no log...",d.inputs[8],ui.FieldSpec { style: t.field, h: .Fixed(34.0*z) }) { move s => Event.LogOption(8,move s) }
+        v.button_box("prev","⌃",.Fixed(54.0*z),.Fixed(32.0*z),compact,.LogOption(6,"$total"))
+        v.button_box("next","⌄",.Fixed(54.0*z),.Fixed(32.0*z),compact,.LogOption(7,"$total"))
+        v.text_box("hits",counter,.Fixed(56.0*z),.Hug,t.caption)
+        log_check(mut v,c,t,"auto",book.auto,"auto-atualizar",104.0,z,1)
+    }
+    let field = v.lookup_style(t.field)
+    let disabled = v.style(ui.Style { bg: .Some(hue(c,"bg")), color: .Some(hue(c,"faint")), pad: ui.Insets.xy(7.0*z,10.0*z), text_align: .Some(.Center), ..field })
+    let level_w = if book.minimum == 1 { 109.0 } else if book.minimum == 2 { 96.0 } else { 94.0 }
+    v.row("filters",row) { mut v =>
+        v.button_box("level","Nível: ${levels[book.minimum]}",.Fixed(level_w*z),.Fixed(32.0*z),compact,.LogOption(0,""))
+        log_check(mut v,c,t,"day",book.day,"Dia",48.0,z,4)
+        if book.day {
+            v.field("date","dd/mm/aaaa",book.date,ui.FieldSpec { style: t.field, w: .Fixed(111.0*z), h: .Fixed(37.0*z) }) { move s => Event.LogOption(2,move s) }
+        } else {
+            v.button_box("date-off","${book.date}     ▦",.Fixed(111.0*z),.Fixed(37.0*z),disabled,.LogOption(4,""))
+        }
+        log_check(mut v,c,t,"since",book.since,"Hora ≥",68.0,z,5)
+        if book.since {
+            v.field("time","00:00",book.time,ui.FieldSpec { style: t.field, w: .Fixed(97.0*z), h: .Fixed(37.0*z) }) { move s => Event.LogOption(3,move s) }
+        } else {
+            v.button_box("time-off","${book.time}          ↕",.Fixed(97.0*z),.Fixed(37.0*z),disabled,.LogOption(5,""))
+        }
+    }
+    let status = if book.status.is_empty() { "${ids.len()} de ${book.rows.len()} entradas · ${counts[2]} erro(s) · ${counts[1]} aviso(s)" } else { book.status.clone() }
+    v.text_box("count",status,.Fill,.Fixed(15.0*z),t.muted)
+    let mono = ui.Font.sized(12.0*z,ui.FACE_MONO)
+    let plain = v.style(ui.Style { color: .Some(hue(c,"text")), font: mono })
+    let muted = v.style(ui.Style { color: .Some(hue(c,"muted")), font: mono })
+    let error = v.style(ui.Style { color: .Some(hue(c,"code_err")), font: mono })
+    let warn = v.style(ui.Style { color: .Some(hue(c,"warn")), font: mono })
+    let mark = v.style(ui.Style { bg: .Some(hue(c,"highlight")) })
+    let mark_label = v.style(ui.Style { color: .Some(hue(c,"on_highlight")), font: mono })
+    let current = v.style(ui.Style { bg: .Some(hue(c,"selection_bg")) })
+    let current_label = v.style(ui.Style { color: .Some(hue(c,"selection_fg")), font: mono })
     v.scroll("log",ui.Box { h: .Fill, style: t.console }) { mut v =>
+        let seen = 0u64
         for i in ids {
-            let row = book.rows[i]
-            let style = if row.severity == 2 { t.error } else if row.severity == 1 { t.warning } else { t.normal }
-            v.text_box("entry-$i",row.text,.Fill,.Hug,style)
+            let item = book.rows[i]
+            let style = if item.severity == 2 { error } else if item.severity == 1 { warn } else if item.debug { muted } else { plain }
+            if term.is_empty() {
+                v.text_box("entry-$i",item.text,.Fill,.Hug,style)
+                continue
+            }
+            let lines = item.text.lines()
+            for j in 0..lines.len() {
+                let text = lines[j]
+                let hits = log_hits(text,term)
+                if hits.is_empty() { v.text_box("line-$i-$j",text,.Fill,.Hug,style)
+                    continue
+                }
+                let start = seen
+                v.row("highlight-$i-$j",ui.Box {}) { mut v =>
+                    let offset = 0u64
+                    for k in 0..hits.len() {
+                        let at = hits[k]
+                        if at > offset { v.text("pre-$k",text[offset..at],style) }
+                        offset = at+term.len()
+                        let active = start+k == selected
+                        v.row("hit-$k",ui.Box { w: .Hug, style: if active { current } else { mark } }) { mut v =>
+                            v.text("term",text[at..offset],if active { current_label } else { mark_label })
+                        }
+                    }
+                    if offset < text.len() { v.text("tail",text[offset..text.len()],style) }
+                }
+                seen += hits.len()
+            }
         }
     }
+    v.key(.Char { ch: 'f' },ui.Mods { cmd: true },.Focus(ui.key("root").child("search").child("edit-8")))
+    v.key(.F { n: 5 },ui.Mods {},.Go(.Log))
+    v.key(.F { n: 3 },ui.Mods {},.LogOption(7,"$total"))
+    v.key(.F { n: 3 },ui.Mods { shift: true },.LogOption(6,"$total"))
+    v.key(.Enter,ui.Mods {},.LogOption(7,"$total"))
+    v.key(.Enter,ui.Mods { shift: true },.LogOption(6,"$total"))
     v.key(.Escape,ui.Mods {},.Go(.Home))
 }
 
-test "log matches dates and keeps multiline errors together" {
+test "log keeps multiline errors together and filters independently from search" {
     let rows = parse_log("2026-08-05 09:00:00.777 WARNING Aviso\n05/08/2026 12:34:00 ERROR Falha\n  Detalhes")
     assert rows.len() == 2 && rows[0].severity == 1 && rows[0].date == "05/08/2026"
-    let book = LogBook { minimum: 1, time: "10:00" }
-    assert !log_matches(rows[0],book,"")
-    assert log_matches(rows[1],book,"detalhes")
+    let book = LogBook { minimum: 1, time: "10:00", since: true }
+    assert !log_matches(rows[0],book)
+    assert log_matches(rows[1],book)
+    assert log_hits("Erro de teste\nDetalhes do erro","erro").len() == 2
+}
+
+test "diagnostic zip excludes private log lines and credentials" {
+    let d = example()
+    d.log.rows = [LogItem { severity: 2, text: "authorization=private" }]
+    let bytes = log_diagnostic_bytes(d) catch { _ => { assert false
+        return
+    } }
+    let archive = zip.Archive.from_bytes(bytes.view_of()) catch { _ => { assert false
+        return
+    } }
+    let report = archive.bytes("diagnostico.txt",zip.Options {}) catch { _ => { assert false
+        return
+    } }
+    let text = std.text.from_utf8_slice(report.view_of()) catch { _ => { assert false
+        return
+    } }
+    assert text.contains("Erros: 1") && !text.contains("private")
 }

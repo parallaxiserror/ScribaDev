@@ -136,45 +136,456 @@ fn format_settings(d: Desk, source: str) -> str fails { DbError } {
     text
 }
 
-fn settings_fields(d: Desk, mut v: ui.View<Event>, t: Ink) {
-    let cloud = d.tab == 1 && d.inputs[speech_slot(d,"engine")] == "cloud"
-    for i in 0..d.form.len() {
-        let field = d.form[i]
-        if field.tab != d.tab || (field.tab == 0 && field.table == "audio" && field.key != "auto_retention") { continue }
-        if field.tab == 1 {
-            if field.key == "engine" || field.key == "device" { continue }
-            if field.key.starts_with("cloud_") {
-                if !cloud { continue }
-            } else if cloud || !d.speech_more { continue }
+// Only used at startup with the system theme or when selecting it explicitly.
+// All command arguments are fixed. Profile values never enter the interpreter.
+fn prefers_dark() -> bool needs { std.sys.Process, std.sys.Env } {
+    let windows = flavor() == .Windows
+    let exe = if windows { std.path.join(std.sys.Env.var_non_empty("SystemRoot") ?? "C:/Windows","System32/reg.exe") } else { "/usr/bin/defaults" }
+    if !std.path.is_abs_in(flavor(),exe) { return true }
+    let req = std.sys.command(exe)
+    if windows { req.args = ["query","HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize","/v","AppsUseLightTheme"] }
+    else { req.args = ["read","-g","AppleInterfaceStyle"] }
+    req.timeout_ns = 1000000000
+    let result = std.sys.run_bytes(req,4096) catch { _ => return true }
+    let value = std.text.from_utf8_slice(result.stdout) catch { _ => return true }
+    if windows { return !value.contains("0x1") }
+    value.trim() == "Dark"
+}
+
+fn browse_output_dir() -> str needs { std.sys.Process, std.sys.Env } fails { DbError } {
+    let windows = flavor() == .Windows
+    let exe = if windows { std.path.join(std.sys.Env.var_non_empty("SystemRoot") ?? "C:/Windows","System32/WindowsPowerShell/v1.0/powershell.exe") } else { "/usr/bin/osascript" }
+    if !std.path.is_abs_in(flavor(),exe) { fail .Query }
+    let req = std.sys.command(exe)
+    if windows {
+        req.args = ["-NoProfile","-NoLogo","-STA","-NonInteractive","-Command",
+            "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.FolderBrowserDialog]::new() | ForEach-Object { if ($$_.ShowDialog() -eq 'OK') { [Console]::Write($$_.SelectedPath) }; $$_.Dispose() }"]
+    } else {
+        req.args = ["-e","try","-e","POSIX path of (choose folder)","-e","on error number -128","-e","return \"\"","-e","end try"]
+    }
+    let result = std.sys.run_bytes(req,131072) catch { _ => fail .Query }
+    if result.truncated || result.status != (.Code { code: 0 }) { fail .Query }
+    let path = std.text.from_utf8_slice(result.stdout) catch { _ => fail .Query }
+    let folder = path.trim()
+    if !folder.is_empty() && !std.path.is_abs_in(flavor(),folder) { fail .Query }
+    folder
+}
+
+fn pref_colors(slug: str, dark: bool) -> Map<str,str> {
+    let colors = Map.new<str,str>()
+    for line in scriba.theme_text(slug,dark,1.0).lines() {
+        let .Some(p) = std.text.find_sub_in(line,0,line.len(),"=") else { continue }
+        colors.insert(line[0..p].clone(),line[p+1..line.len()].clone())
+    }
+    colors
+}
+
+fn settings_ink(d: Desk, mut v: ui.View<Event>, base: Ink) -> Ink {
+    let z = d.zoom.to_f32()
+    let c = pref_colors(d.theme,d.system_dark)
+    let muted = hue(c,"muted")
+    let bg = hue(c,"bg")
+    let field = hue(c,"field")
+    let border = hue(c,"border")
+    let accent = hue(c,"accent")
+    let label = ui.Style { color: .Some(hue(c,"text")), font: ui.Font.sized(12.0*z,0) }
+    let edge = ui.Style { border: .Some(border), border_w: z, radius: 8.0*z }
+    let button = ui.Style { bg: .Some(hue(c,"surface")), hover_bg: .Some(field), pressed_bg: .Some(hue(c,"selection_bg")),
+        border: .Some(border), border_w: z, radius: 8.0*z, pad: ui.Insets.xy(10.0*z,5.0*z), ..label }
+    let tab = ui.Style { radius: 5.0*z, pad: ui.Insets.zero(), ..button }
+    Ink {
+        tab: v.style(ui.Style { color: .Some(muted), ..tab }),
+        selected: v.style(ui.Style { bg: .Some(field), ..tab }),
+        field: v.style(ui.Style { bg: .Some(field), pad: ui.Insets.xy(11.0*z,5.0*z), border: .Some(border), border_w: z, radius: 10.0*z, ..label }),
+        border: v.style(edge),
+        group_box: v.style(ui.Style { pad: ui.Insets { left: 18.0*z, top: 20.0*z, right: 18.0*z, bottom: 16.0*z }, ..edge }),
+        muted: v.style(ui.Style { color: .Some(muted), ..label }),
+        head: v.style(ui.Style { bg: .Some(bg), color: .Some(muted), pad: ui.Insets.xy(5.0*z,0.0), ..label }),
+        btn: v.style(button),
+        primary: v.style(ui.Style { bg: .Some(accent), color: .Some(hue(c,"on_accent")), border_w: 0.0, font: ui.Font.sized(12.0*z,ui.FACE_BOLD),
+            hover_bg: .Some(hue(c,"accent_hover")), pressed_bg: .Some(hue(c,"accent_press")), ..button }),
+        gear: v.style(ui.Style { bg: .Some(field), color: .Some(hue(c,"ok")), border: .Some(hue(c,"ok")),
+            border_w: 1.8*z, font: ui.Font.sized(16.0*z,ui.FACE_BOLD), ..tab }),
+        accent: v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(field), color: .Some(hue(c,"accent_hover")),
+            font: ui.Font.sized(14.0*z,ui.FACE_BOLD) }),
+        ..base
+    }
+}
+
+// ui.button_box aligns text to the leading inset, including in a fixed-size box.
+fn pref_button(mut v: ui.View<Event>, id: str, label: str, w: f32, h: f32, ink: ui.StyleId, move event: Event) {
+    let style = v.lookup_style(ink)
+    let centered = v.style(ui.Style { font: ui.Font { align: .Center, ..style.font }, pad: ui.Insets.zero(), ..style })
+    v.button_box(id,label,.Fixed(w),.Fixed(h),centered,move event)
+}
+
+fn pref_group(mut v: ui.View<Event>, t: Ink, z: f32, id: str, label: str, body: |mut ui.View<Event>| -> ()) {
+    v.stack(id,ui.Box {}) { mut v =>
+        v.col("frame",ui.Box { pad: ui.Insets { top: 14.0*z } }) { mut v =>
+            v.col("content",ui.Box { style: t.group_box, gap: 6.0*z }) { mut v => body(mut v) }
         }
-        if field.key == "enabled" && field.table == "diarization" { v.text("voices","Diarização (separar vozes)",t.h) }
-        if field.table == "diarization" && field.key == "max_speakers" {
-            v.row("voices-models",ui.Box { gap: 8.0 }) { mut v =>
-                v.text_box("label","Modelos locais",.Fixed(214.0),.Hug,t.normal)
-                v.text_box("names","pyannote 3.0 + WeSpeaker ResNet34 LM · CPU",.Fill,.Hug,t.muted)
-            }
-        }
-        if field.key == "overlay" { v.text("keys","Interface e atalhos",t.h) }
-        if field.key == "ollama_model" { v.text("ollama","Ollama",t.h) }
-        if field.key == "openai_model" { v.text("openai","OpenAI-compatível",t.h) }
-        if field.key == "cloud_base_url" { v.text("cloud","Nuvem",t.h) }
-        if field.kind == "check" {
-            let on = d.inputs[i+16] == "true"
-            let mark = if on { "☑" } else { "☐" }
-            v.button_styled("check-$i","$mark  ${field.label}",t.btn,.Edit(i+16,if on { "false" } else { "true" }))
-        } else if field.kind == "secret" {
-            v.row_ix(i+16,ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                let pending = d.inputs[i+16] != d.original[i+16]
-                v.text_box("secret",if pending { "Chave protegida · clique em Salvar" } else { "Chave da API · valor oculto" },.Fill,.Hug,t.muted)
-                v.button_styled("paste","Colar e proteger chave",t.btn,.StoreKey(i))
-            }
-        } else {
-            v.row_ix(i+16,ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                v.text_box("label",field.label,.Fixed(214.0),.Hug,t.normal)
-                field_input(d,mut v,t,i+16,field.label)
+        v.row("title",ui.Box { h: .Fixed(18.0*z), pad: ui.Insets { left: 10.0*z }, align: .Center }) { mut v =>
+            v.row("caption",ui.Box { style: t.head, w: .Hug }) { mut v =>
+                v.text("label",label,t.muted)
             }
         }
     }
+}
+
+fn pref_slot(d: Desk, table: str, name: str) -> u64 {
+    for i in 0..d.form.len() {
+        if d.form[i].table == table && d.form[i].key == name { return 16+i }
+    }
+    return 0
+}
+
+fn pref_check(d: Desk, mut v: ui.View<Event>, t: Ink, slot: u64, width: f32) {
+    let z = d.zoom.to_f32()
+    let on = d.inputs[slot] == "true"
+    v.row_ix(slot,ui.Box { min_h: 24.0*z, align: .Center }) { mut v =>
+        v.on_click(.Edit(slot,if on { "false" } else { "true" }))
+        v.text_box("label",d.form[slot-16].label,.Fixed(width*z),.Hug,t.normal)
+        v.row("box",ui.Box { w: .Fixed(20.0*z), h: .Fixed(20.0*z), align: .Center, justify: .Center, style: if on { t.gear } else { t.selected } }) { mut v =>
+            if on { v.text("check","✓",t.gear) }
+        }
+    }
+}
+
+fn pref_value(f: Setting, value: str, up: bool) -> str {
+    let n = std.num.parse_f64(value.trim().replace(",",".")) catch { _ => f.low }
+    let scale = if f.kind == "int" { 1.0 } else if f.key == "vad_threshold" { 100.0 } else { 10.0 }
+    let next = std.num.clamp(((n*scale).round()+if up { 1.0 } else { -1.0 })/scale,f.low,f.high)
+    if f.kind == "int" { return "${next.to_i64()}" }
+    std.json.encode(next)
+}
+
+fn pref_input(d: Desk, mut v: ui.View<Event>, t: Ink, slot: u64, width: f32, label: str, hint: str) {
+    let z = d.zoom.to_f32()
+    let spin = slot >= 16 && (d.form[slot-16].kind == "int" || d.form[slot-16].kind == "float")
+    let folder = slot == 9 || (slot >= 16 && d.form[slot-16].key.ends_with("_dir"))
+    v.row_ix(slot,ui.Box { align: .Center }) { mut v =>
+        v.text_box("label",label,.Fixed(width*z),.Hug,t.normal)
+        let h = if spin { 37.0*z } else { 34.0*z }
+        let style = v.lookup_style(t.field)
+        let placeholder = v.lookup_style(t.muted)
+        let ink = if spin { v.style(ui.Style { pad: ui.Insets.xy(2.0*z,5.0*z), ..style }) }
+            else if d.inputs[slot].is_empty() { v.style(ui.Style { color: placeholder.color, ..style }) } else { t.field }
+        v.field("input",hint,d.inputs[slot],ui.FieldSpec { style: ink, h: .Fixed(h) }) { move value => Event.Edit(slot,move value) }
+        if spin {
+            let f = d.form[slot-16]
+            v.col("spin",ui.Box { w: .Fixed(19.0*z) }) { mut v =>
+                pref_button(mut v,"up","▴",19.0*z,h*0.5,t.tab,.Edit(slot,pref_value(f,d.inputs[slot],true)))
+                pref_button(mut v,"down","▾",19.0*z,h*0.5,t.tab,.Edit(slot,pref_value(f,d.inputs[slot],false)))
+            }
+        } else if folder {
+            v.spacer("gap",.Fixed(6.0*z),.Fixed(z))
+            pref_button(mut v,"browse","…",43.0*z,32.0*z,t.btn,.Browse(slot))
+        }
+    }
+}
+
+fn pref_hint(mut v: ui.View<Event>, t: Ink, z: f32, width: f32, text: str) {
+    v.row("hint",ui.Box { min_h: 16.0*z, pad: ui.Insets { left: width*z } }) { mut v =>
+        v.text_box("value",text,.Fill,.Hug,t.muted)
+    }
+}
+
+fn pref_control(d: Desk, mut v: ui.View<Event>, t: Ink, slot: u64, width: f32) {
+    let z = d.zoom.to_f32()
+    let f = d.form[slot-16]
+    if f.kind == "check" { pref_check(d,mut v,t,slot,width)
+        return
+    }
+    if f.kind == "secret" {
+        v.row_ix(slot,ui.Box { align: .Center }) { mut v =>
+            let pending = d.inputs[slot] != d.original[slot]
+            v.text_box("label",f.label,.Fixed(width*z),.Hug,t.normal)
+            v.row("protected",ui.Box { style: t.field, h: .Fixed(34.0*z), align: .Center }) { mut v =>
+                v.on_click(.StoreKey(slot-16))
+                v.text_box("secret",if pending { "Chave protegida · clique em Salvar" } else { "Colar e proteger chave da API" },.Fill,.Hug,t.muted)
+            }
+        }
+        return
+    }
+    let hint = if f.key == "openai_base_url" { "inclua /v1 no final" }
+        else if f.key == "ollama_base_url" { "vazio = http://localhost:11434" } else { f.label.clone() }
+    let name = if f.key == "retention_days" { "Arquivar gravação após (dias)" } else { f.label.clone() }
+    let tip = if f.key == "retention_days" { "0 = nunca. O arquivamento preserva as notas e os prints da call." }
+        else if f.key == "prints_retention_days" { "0 = nunca. Os prints ficam na pasta da gravação para consulta." }
+        else if f.key == "split_gap_seconds" { "0 = nunca" }
+        else if f.key == "max_speakers" || f.key == "min_speakers" { "0 = automático" }
+        else { "" }
+    v.col_ix(slot,ui.Box {}) { mut v =>
+        pref_input(d,mut v,t,slot,width,name,hint)
+        if !tip.is_empty() { pref_hint(mut v,t,z,width,tip) }
+    }
+}
+
+fn pref_table(d: Desk, mut v: ui.View<Event>, t: Ink, table: str, width: f32) {
+    for i in 0..d.form.len() {
+        let f = d.form[i]
+        if f.tab != d.tab || f.table != table { continue }
+        if table == "whisper" && d.tab == 1 {
+            if f.key == "engine" || f.key == "device" { continue }
+            if f.key.starts_with("cloud_") != (d.inputs[speech_slot(d,"engine")] == "cloud") { continue }
+        }
+        if table == "diarization" && f.key == "max_speakers" {
+            let z = d.zoom.to_f32()
+            v.row("voices-models",ui.Box { min_h: 34.0*z, align: .Center }) { mut v =>
+                v.text_box("label","Modelos locais",.Fixed(width*z),.Hug,t.normal)
+                v.text_box("names","pyannote 3.0 + WeSpeaker ResNet34 LM · CPU",.Fill,.Hug,t.muted)
+            }
+        }
+        pref_control(d,mut v,t,i+16,width)
+    }
+}
+
+fn summary_options(d: Desk, mut v: ui.View<Event>, t: Ink) {
+    let z = d.zoom.to_f32()
+    pref_control(d,mut v,t,pref_slot(d,"summary","enabled"),98.0)
+    selector(d,mut v,t,pref_slot(d,"summary","provider"),"Provedor",98.0,
+        ["claude","ollama","openai"],["Claude (CLI)","Ollama (local)","OpenAI-compatível"])
+    selector(d,mut v,t,pref_slot(d,"summary","model"),"Modelo (Claude)",98.0,
+        ["claude-sonnet-4-6","claude-opus-4-8","claude-haiku-4-5"],["Sonnet 4.6","Opus 4.8","Haiku 4.5"])
+    selector(d,mut v,t,pref_slot(d,"summary","chat_model"),"Modelo do chat",98.0,
+        ["","claude-sonnet-4-6","claude-opus-4-8","claude-haiku-4-5"],["Mesmo do resumo","Sonnet 4.6","Opus 4.8","Haiku 4.5"])
+    pref_control(d,mut v,t,pref_slot(d,"summary","timeout_seconds"),98.0)
+    pref_group(mut v,t,z,"ollama","Ollama") { mut v =>
+        pref_control(d,mut v,t,pref_slot(d,"summary","ollama_model"),54.0)
+        pref_control(d,mut v,t,pref_slot(d,"summary","ollama_base_url"),54.0)
+    }
+    pref_group(mut v,t,z,"openai","OpenAI-compatível") { mut v =>
+        pref_control(d,mut v,t,pref_slot(d,"summary","openai_model"),75.0)
+        pref_control(d,mut v,t,pref_slot(d,"summary","openai_base_url"),75.0)
+        pref_control(d,mut v,t,pref_slot(d,"summary","openai_api_key"),75.0)
+    }
+    pref_group(mut v,t,z,"prompt","Prompt do resumo (prompt.md)") { mut v =>
+        v.row("profile-actions",ui.Box { gap: 6.0*z, align: .Center }) { mut v =>
+            v.text_box("intro","Instruções que moldam o resumo das suas reuniões.",.Fill,.Hug,t.muted)
+            pref_button(mut v,"profile","Assistente de perfil…",142.0*z,32.0*z,t.btn,.Go(.Author))
+            pref_button(mut v,"prompt","Editar prompt",123.0*z,32.0*z,t.btn,.DraftAction("prompt"))
+        }
+        v.button_styled("context","Editar contexto",t.btn,.DraftAction("context"))
+    }
+}
+
+fn vocabulary_options(d: Desk, mut v: ui.View<Event>, t: Ink) {
+    let z = d.zoom.to_f32()
+    v.text_box("intro","Termos, siglas e nomes próprios das suas reuniões. Guiam a transcrição, corrigem a grafia no texto e entram no resumo.",.Fill,.Fixed(16.0*z),t.muted)
+    pref_group(mut v,t,z,"vocab","Seus termos") { mut v =>
+        vocabulary_input(d,mut v,t)
+        let count = vocabulary(d.inputs[12]).exact.len()
+        v.text_box("count",if count == 0 { "nenhum termo" } else if count == 1 { "1 termo" } else { "$count termos" },.Fill,.Fixed(17.0*z),t.muted)
+        v.col("fix",ui.Box {}) { mut v =>
+            pref_table(d,mut v,t,"whisper",87.0)
+            pref_hint(mut v,t,z,87.0,"Acerta na transcrição a grafia dos termos (ex.: \"S 80\" vira SE80)")
+        }
+    }
+    learned_panel(d,mut v,t)
+}
+
+fn hours_options(d: Desk, mut v: ui.View<Event>, t: Ink) {
+    let z = d.zoom.to_f32()
+    if d.hours {
+        v.button_styled("enabled","✓  Apontamento de horas",t.btn,.ToggleHours)
+        pref_table(d,mut v,t,"timesheet",184.0)
+    } else {
+        let colors = pref_colors(d.theme,d.system_dark)
+        let warn = hue(colors,"warn")
+        let card = v.style(ui.Style { bg: .Some(hue(colors,"surface")), border: .Some(warn), border_w: 2.0*z, radius: 8.0*z, pad: ui.Insets.xy(18.0*z,16.0*z) })
+        let title = v.style(ui.Style { color: .Some(warn), font: ui.Font.sized(15.0*z,ui.FACE_BOLD) })
+        let enable = v.style(ui.Style { bg: .Some(warn), hover_bg: .Some(hue(colors,"accent_hover")), color: .Some(ui.Color.from_rgb(0x171411,1.0)), font: ui.Font.sized(14.0*z,ui.FACE_BOLD), radius: 8.0*z })
+        v.col("padding",ui.Box { pad: ui.Insets.all(5.0*z) }) { mut v =>
+            v.col("activate",ui.Box { style: card, gap: 6.0*z }) { mut v =>
+                v.text("title","Apontamento de horas — NOVO",title)
+                v.text_box("body","Suas reuniões processadas viram sugestões de apontamento (cliente, horários e descrição), com entrada manual para o resto do dia, fila do que falta lançar no seu sistema de horas e exportação Excel no layout da sua planilha.\nAtive o módulo e clique em Salvar para começar.",.Fill,.Hug,t.muted)
+                pref_button(mut v,"enable","Ativar apontamento de horas",264.0*z,38.0*z,enable,.ToggleHours)
+            }
+        }
+    }
+}
+
+fn about_options(d: Desk, mut v: ui.View<Event>, t: Ink) {
+    let z = d.zoom.to_f32()
+    let values = pref_colors(d.theme,d.system_dark)
+    let title = v.style(ui.Style { color: .Some(hue(values,"text")), font: ui.Font.sized(24.0*z,ui.FACE_BOLD) })
+    let link = v.style(ui.Style { bg: .Some(hue(values,"bg")), color: .Some(hue(values,"accent")), font: ui.Font.sized(12.0*z,0) })
+    v.col("about",ui.Box { gap: 6.0*z, pad: ui.Insets.all(5.0*z) }) { mut v =>
+        v.text_box("name","ScribaDev",.Fill,.Fixed(33.0*z),title)
+        v.text_box("version","v@app_version@",.Fill,.Fixed(16.0*z),t.muted)
+        v.text_box("description","Gravação e transcrição automática de reuniões (Teams, Zoom, Meet) — com processamento local.",.Fill,.Hug,t.muted)
+        v.row("repository",ui.Box { min_h: 16.0*z }) { mut v =>
+            v.text("label","Repositório: ",t.normal)
+            v.button_styled("releases","github.com/parallaxiserror/ScribaDev/releases",link,.Run("releases"))
+        }
+        v.text("license","Licença: MIT © Allan Martins e contribuidores",t.muted)
+        v.row("updates",ui.Box { gap: 6.0*z }) { mut v =>
+            pref_button(mut v,"news","O que há de novo",128.0*z,32.0*z,t.btn,.Dialog("news"))
+            pref_button(mut v,"check","Verificar atualizações",143.0*z,32.0*z,t.btn,.Run("updates"))
+        }
+        v.spacer("gap",.Fill,.Fixed(24.0*z))
+        v.text("components","Componentes e versões",t.h)
+        let os = if flavor() == .Windows { "Windows" } else { "macOS" }
+        let audio = if flavor() == .Windows { "WASAPI" } else { "Core Audio" }
+        let labels = ["Interface","Transcrição","Diarização","Sistema","GPU","Áudio ($audio)","Compressão de áudio","Modelo local"]
+        let details = ["Blood","whisper.cpp 1.8.2 · TinyASR opcional","sherpa-onnx · pyannote 3.0 + WeSpeaker ResNet34 LM · CPU",
+            os,gpu_label(d.setup.gpu),"captura do microfone e do sistema","gravação em WAV · FLAC e Opus",d.inputs[10].clone()]
+        for i in 0..labels.len() {
+            v.row_ix(i,ui.Box { min_h: 16.0*z }) { mut v =>
+                v.text("label","${labels[i]}: ",t.h)
+                v.text_box("value",details[i],.Fill,.Hug,t.muted)
+            }
+        }
+        v.row("components-actions",ui.Box { gap: 6.0*z }) { mut v =>
+            pref_button(mut v,"install","Baixar componentes",141.0*z,32.0*z,t.btn,.Run("install"))
+            v.button_styled("diagnose","Verificar instalação",t.btn,.Run("doctor"))
+        }
+        v.row("login",ui.Box { gap: 6.0*z }) { mut v =>
+            v.button_styled("enable","Iniciar com o sistema",t.btn,.Run("startup-on"))
+            v.button_styled("disable","Desativar início automático",t.btn,.Run("startup-off"))
+            if flavor() == .Windows { v.button_styled("link","Criar atalhos",t.btn,.Run("shortcut")) }
+        }
+    }
+}
+
+fn theme_preview(d: Desk, mut v: ui.View<Event>, t: Ink, id: str, label: str, width: f32) {
+    let z = d.zoom.to_f32()
+    let colors = pref_colors(d.theme,d.system_dark)
+    let chosen = d.theme == id
+    let edge = hue(colors,if chosen { "accent" } else { "border" })
+    let card = v.style(ui.Style { bg: .Some(hue(colors,"surface")), hover_bg: .Some(hue(colors,"field")),
+        border: .Some(edge), border_w: if chosen { 2.0*z } else { z }, radius: 9.0*z, pad: ui.Insets.all(10.0*z) })
+    let heading = v.style(ui.Style { color: .Some(hue(colors,"text")), font: ui.Font.sized(13.0*z,ui.FACE_BOLD) })
+    v.col(id,ui.Box { style: card, gap: 6.0*z, w: .Fixed(width*z) }) { mut v =>
+        v.on_click(.Theme(id.clone()))
+        if id == "system" {
+            let os = if flavor() == .Windows { "Windows" } else { "macOS" }
+            v.row("auto",ui.Box { h: .Fixed(35.0*z), align: .Center, gap: 9.0*z }) { mut v =>
+                v.text("mark",if chosen { "●" } else { "○" },if chosen { t.accent } else { t.muted })
+                v.col("description",ui.Box {}) { mut v =>
+                    v.text("title","Automático",heading)
+                    v.text("subtitle","Segue o modo claro/escuro do $os",t.muted)
+                }
+            }
+        } else {
+            v.row("name",ui.Box { h: .Fixed(19.0*z), align: .Center }) { mut v =>
+                v.text_box("title",label,.Fill,.Hug,heading)
+                v.text("mark",if chosen { "●" } else { "○" },if chosen { t.accent } else { t.muted })
+            }
+            let p = pref_colors(id,d.system_dark)
+            let bg = hue(p,"bg")
+            let edge = hue(p,"border_strong")
+            let accent = hue(p,"accent")
+            let page = v.style(ui.Style { bg: .Some(bg), border: .Some(edge), border_w: z, radius: 6.0*z, pad: ui.Insets.all(8.0*z) })
+            let face = ui.Style { color: .Some(hue(p,"text")), font: ui.Font.sized(9.0*z,0) }
+            let tiny = v.style(face)
+            let micro = v.style(ui.Style { color: .Some(hue(p,"muted")), font: ui.Font.sized(8.0*z,0) })
+            let name = v.style(ui.Style { font: ui.Font.sized(9.0*z,ui.FACE_BOLD), ..face })
+            let action = v.style(ui.Style { bg: .Some(accent), radius: 4.0*z, color: .Some(hue(p,"on_accent")), font: ui.Font.sized(8.0*z,0), pad: ui.Insets.xy(6.0*z,z) })
+            let row = ui.Style { bg: .Some(hue(p,"surface")), radius: 5.0*z, pad: ui.Insets.xy(6.0*z,3.0*z) }
+            let status = v.style(row)
+            let list = v.style(ui.Style { border: .Some(accent), border_w: z, pad: ui.Insets.xy(8.0*z,5.0*z), ..row })
+            v.col("preview",ui.Box { style: page, h: .Fixed(128.0*z), gap: 4.0*z }) { mut v =>
+                v.row("bar",ui.Box { align: .Center, gap: 4.0*z, h: .Fixed(13.0*z) }) { mut v =>
+                    v.text("title","ScribaDev",name)
+                    v.space()
+                    v.row("notes",ui.Box { style: action, w: .Hug }) { mut v => v.text("label","Notas",action) }
+                    v.text("log","Log",tiny)
+                }
+                v.row("call",ui.Box { style: status, align: .Center, h: .Fixed(23.0*z) }) { mut v =>
+                    v.text("status","Nenhuma ligação",micro)
+                    v.space()
+                    v.row("record",ui.Box { style: action, w: .Hug }) { mut v => v.text("label","● Gravar",action) }
+                }
+                v.text("meetings","46 reuniões · 17h59 · 11 clientes",micro)
+                v.col("notes",ui.Box { style: list, h: .Fill, gap: 3.0*z }) { mut v =>
+                    v.text("recent","Notas · recentes",name)
+                    v.text("first","Nota 1",tiny)
+                    v.text("second","Nota 2",tiny)
+                }
+            }
+        }
+    }
+}
+
+fn appearance_options(d: Desk, mut v: ui.View<Event>, t: Ink) {
+    let z = d.zoom.to_f32()
+    let wide = v.width() >= 440.0*z
+    v.col("themes",ui.Box { gap: 14.0*z }) { mut v =>
+        v.text_box("intro","Clique para aplicar na hora. Cada bloco é uma prévia da capa com as cores daquele tema.",.Fill,.Hug,t.muted)
+        theme_preview(d,mut v,t,"system","Automático",if wide { 378.0 } else { 220.0 })
+        let ids = ["vscode","sublime","claude","light"]
+        let titles = ["Escuro (VS Code)","Escuro (Sublime/Mariana)","Escuro (Claude)","Claro"]
+        let n: u64 = if wide { 2 } else { 1 }
+        for row in 0..(4/n) {
+            v.row_ix(row,ui.Box { gap: 14.0*z }) { mut v =>
+                for i in (row*n)..(row*n+n) {
+                    theme_preview(d,mut v,t,ids[i],titles[i],if !wide { 220.0 } else if i%2 == 0 { 165.0 } else { 199.0 })
+                }
+            }
+        }
+    }
+    v.row("zoom",ui.Box { align: .Center, pad: ui.Insets { top: 12.0*z } }) { mut v =>
+        v.text_box("title","Tamanho da interface:",.Fixed(124.0*z),.Hug,t.normal)
+        v.row("choose",ui.Box { style: t.field, w: if wide { .Fixed(272.0*z) } else { .Fill }, h: .Fixed(34.0*z), align: .Center }) { mut v =>
+            v.on_click(.Dropdown(15))
+            v.text_box("zoom",if d.zoom == 1.0 { "100% — tamanho padrão" } else { "${(d.zoom*100.0).round().to_i64()}%" },.Fill,.Hug,t.normal)
+            v.text("arrow",if d.dropdown == 15 { "▴" } else { "▾" },t.normal)
+        }
+        if v.width() >= 700.0*z { v.text_box("help","  Aplica na hora. Janelas já abertas podem precisar ser reabertas.",.Fill,.Hug,t.muted) }
+    }
+    if d.dropdown == 15 {
+        let choices = [50i64,75,90,100,110,125,150,175,200,250,300]
+        v.row("adjust",ui.Box { gap: 6.0*z }) { mut v =>
+            v.button_styled("less","− 10%",t.btn,.Zoom(-0.1))
+            v.button_styled("more","+ 10%",t.btn,.Zoom(0.1))
+        }
+        for pct in choices {
+            let value = pct.to_f64()/100.0
+            v.button_styled("zoom-$pct","$pct%",if value == d.zoom { t.selected } else { t.btn },.Zoom(value-d.zoom))
+        }
+    }
+}
+
+fn settings_page(d: Desk, mut v: ui.View<Event>, base: Ink) {
+    let z = d.zoom.to_f32()
+    let t = settings_ink(d,mut v,base)
+    let tabs = ["Gravação","Transcrição","Vocabulário","IA","Detecção","Pastas","Aparência","Apontamento ⏱","Sobre"]
+    let widths: Vec<f32> = [71.0,81.0,84.0,33.0,71.0,56.0,75.0,106.0,52.0]
+    let count: u64 = if v.width() >= 674.0*z { 9 } else if v.width() >= 440.0*z { 5 } else { 3 }
+    v.col("settings",ui.Box { pad: ui.Insets.xy(14.0*z,10.0*z), h: .Fill }) { mut v =>
+        for row in 0..((9+count-1)/count) {
+            v.row_ix(row,ui.Box { gap: 2.0*z }) { mut v =>
+                for i in (row*count)..std.num.min(row*count+count,tabs.len()) {
+                    pref_button(mut v,tabs[i],tabs[i],widths[i]*z,28.0*z,if d.tab == i { t.selected } else { t.tab },.Tab(i))
+                }
+            }
+        }
+        v.col("border",ui.Box { h: .Fill, style: t.border, pad: ui.Insets.all(z) }) { mut v =>
+            let scroll = d.tab == 0 || d.tab == 3
+            let inset = ui.Insets { left: 9.0*z, top: 9.0*z, right: if scroll { 21.0*z } else { 9.0*z }, bottom: 9.0*z }
+            v.scroll("section-${d.tab}",ui.Box { h: .Fill, pad: inset, gap: 6.0*z }) { mut v =>
+                if d.tab == 0 { audio_settings(d,mut v,t) }
+                if d.tab == 1 { speech_preferences(d,mut v,t) }
+                if d.tab == 2 { vocabulary_options(d,mut v,t) }
+                if d.tab == 3 { summary_options(d,mut v,t) }
+                if d.tab == 4 { pref_table(d,mut v,t,"detection",176.0) }
+                if d.tab == 5 {
+                    pref_table(d,mut v,t,"output",68.0)
+                    pref_input(d,mut v,t,9,68.0,"Gravações","Pasta de gravações")
+                }
+                if d.tab == 6 { appearance_options(d,mut v,t) }
+                if d.tab == 7 { hours_options(d,mut v,t) }
+                if d.tab == 8 { about_options(d,mut v,t) }
+            }
+        }
+        v.row("buttons",ui.Box { gap: 6.0*z, pad: ui.Insets { top: 6.0*z }, align: .Center }) { mut v =>
+            v.space()
+            pref_button(mut v,"close","Fechar",70.0*z,32.0*z,t.btn,.Go(.Home))
+            pref_button(mut v,"save","Salvar",66.0*z,30.0*z,t.primary,.Save)
+        }
+    }
+    v.key(.Escape,ui.Mods {},.Go(.Home))
 }
 
 test "setup writes a new profile and preserves custom settings and secrets" {

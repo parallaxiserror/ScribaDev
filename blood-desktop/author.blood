@@ -103,35 +103,61 @@ fn author_ai(request: str, jargon: bool) -> str
 
 fn author_screen(d: Desk, mut v: ui.View<Event>, t: Ink) {
     let a = d.author
-    v.scroll("profile",ui.Box { gap: 7.0, h: .Fill }) { mut v =>
-        v.text("head","Atas na língua da sua profissão",t.h)
-        v.text_box("help","Descreva seu perfil e o ScribaDev escreve as instruções (prompt.md) que moldam o resumo das reuniões.",.Fill,.Hug,t.muted)
-        v.row("base",ui.Box { gap: 8.0, align: .Center }) { mut v =>
-            v.text("label","Perfil base",t.normal)
-            v.button_styled("base",profession_names()[a.base],t.btn,.AuthorBase)
-        }
-        let titles = ["Cargo / função","Área / segmento","Stack / ferramentas","Jargão e termos frequentes","O que não pode faltar na ata"]
-        for i in 0..5u64 {
-            v.row_ix(i,ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                v.text_box("title",titles[i],.Fixed(194.0),.Hug,t.normal)
-                v.field("value",titles[i],a.fields[i],ui.FieldSpec { style: t.field }) { move s => Event.AuthorField(i,move s) }
+    let z = d.zoom.to_f32()
+    let narrow = v.width() < 550.0*z
+    let compact = v.height() < 680.0*z
+    let show_hours = !d.hours
+    v.key(.Escape,ui.Mods {},.Go(.Settings))
+    v.scroll("profile",ui.Box { gap: 6.0*z, h: .Fill }) { mut v =>
+        v.text_box("head","Atas na língua da sua profissão",.Fill,.Fixed(22.0*z),t.section)
+        v.text_box("help","Descreva seu perfil e o ScribaDev escreve as instruções (prompt.md) que moldam o resumo das suas reuniões — e o vocabulário que guia a transcrição. Você revisa antes.",.Fill,if narrow { .Hug } else { .Fixed(32.0*z) },t.caption)
+        v.text_box("privacy","Ao gerar com IA, os dados deste formulário são enviados ao provedor de IA configurado.",.Fill,if narrow { .Hug } else { .Fixed(15.0*z) },t.caution)
+        let titles = ["Perfil base","Profissão / papel","Área / indústria","Stack / ferramentas"]
+        let hints = ["ex.: Gerente de projetos de TI","ex.: varejo, projetos SAP, logística","ex.: Jira, MS Project, SAP, Excel"]
+        for i in 0..4u64 {
+            v.row_ix(i,ui.Box { gap: 6.0*z, align: .Center, h: .Fixed(34.0*z) }) { mut v =>
+                v.text_box("title",titles[i],.Fixed(if narrow { 105.0*z } else { 150.0*z }),.Hug,t.normal)
+                if i == 0 {
+                    v.button_box("choice","${profession_names()[a.base]}   ▾",if narrow { .Fill } else { .Fixed(209.0*z) },.Fill,t.field,.AuthorBase)
+                } else {
+                    let at = i-1
+                    v.field("value",hints[at],a.fields[at],ui.FieldSpec { h: .Fill, style: t.field }) { move s => Event.AuthorField(at,move s) }
+                }
             }
         }
-        v.button_styled("terms","Sugerir termos com IA",t.btn,.AuthorAction("jargon"))
-        if !d.hours {
-            v.text("new","Novo: apontamento de horas (opcional)",t.accent)
-            v.button_styled("hours",if a.hours { "☑  Ativar o apontamento de horas ao aplicar" } else { "☐  Ativar o apontamento de horas ao aplicar" },t.btn,.AuthorAction("hours"))
-        }
-        v.row("actions",ui.Box { gap: 6.0 }) { mut v =>
-            v.button_styled("ai","Gerar com IA (recomendado)",t.primary,.AuthorAction("generate"))
-            v.button_styled("template","Usar modelo pronto",t.btn,.AuthorAction("template"))
+        v.row("vocabulary",ui.Box { align: .Center, h: .Fixed(32.0*z) }) { mut v =>
+            v.text("label","Jargão e termos frequentes",t.normal)
             v.space()
-            v.button_styled("apply","Aplicar",t.btn,.AuthorAction("apply"))
+            v.button_box("terms","Sugerir com IA",.Fixed(111.0*z),.Fill,t.btn,.AuthorAction("jargon"))
         }
-        v.text("preview","Prévia do prompt (o que vai reger as suas atas)",t.h)
-        v.text_box("words",a.words,.Fill,.Hug,t.muted)
-        let lines = a.prompt.lines()
-        for i in 0..lines.len() { v.text_box("line-$i",lines[i],.Fill,.Hug,t.normal) }
+        v.field("jargon","termos que aparecem nas suas calls (a transcrição aprende com eles)",a.fields[3],
+            ui.FieldSpec { style: t.input_area, h: .Fixed(48.0*z) }) { move s => Event.AuthorField(3,move s) }
+        v.text_box("required","O que não pode faltar na ata",.Fill,.Fixed(16.0*z),t.normal)
+        v.field("needs","ex.: ações com responsável e prazo, riscos, decisões",a.fields[4],
+            ui.FieldSpec { style: t.input_area, h: .Fixed(48.0*z) }) { move s => Event.AuthorField(4,move s) }
+        if show_hours {
+            v.col("notice",ui.Box { style: t.alert, min_h: if compact { 48.0*z } else { 88.0*z }, gap: 2.0*z }) { mut v =>
+                v.text("new","Novo: apontamento de horas (opcional)",t.notice)
+                if !compact {
+                    v.text_box("why","Reuniões processadas viram sugestões de apontamento (cliente, horários, descrição), com entrada manual e exportação Excel. Ative para criar o banco local timesheet.db.",.Fill,.Hug,t.caption)
+                }
+                v.button_box("hours",if a.hours { "☑  Ativar o apontamento de horas ao aplicar" } else { "☐  Ativar o apontamento de horas ao aplicar" },.Hug,.Fixed(20.0*z),t.flat,.AuthorAction("hours"))
+            }
+        }
+        v.row("actions",ui.Box { gap: 6.0*z, align: .Center, h: .Fixed(32.0*z) }) { mut v =>
+            v.button_box("ai",if narrow { "Gerar com IA" } else { "Gerar com IA (recomendado)" },.Fixed(if narrow { 102.0*z } else { 194.0*z }),.Fixed(30.0*z),t.primary,.AuthorAction("generate"))
+            v.button_box("template",if narrow { "Modelo" } else { "Usar modelo pronto" },.Fixed(if narrow { 76.0*z } else { 139.0*z }),.Fill,t.btn,.AuthorAction("template"))
+            v.space()
+            v.button_box("apply","Aplicar",.Fixed(72.0*z),.Fill,t.btn,.AuthorAction("apply"))
+        }
+        v.text_box("feedback",if a.prompt.is_empty() { "" } else { "Prévia pronta. Revise e clique em Aplicar." },.Fill,.Fixed(16.0*z),t.caption)
+        v.text_box("preview","Prévia do prompt (o que vai reger as suas atas)",.Fill,.Fixed(16.0*z),t.h)
+        let space = v.height() - (if !show_hours { 542.0 } else if compact { 596.0 } else { 636.0 })*z
+        v.scroll("prompt",ui.Box { style: t.input_area, h: .Fixed(std.num.max(46.0*z,space)) }) { mut v =>
+            let lines = a.prompt.lines()
+            for i in 0..lines.len() { v.text_box("line-$i",lines[i],.Fill,.Hug,t.normal) }
+        }
+        if !a.words.is_empty() { v.text_box("words","Vocabulário para a transcrição (hotwords): ${a.words}",.Fill,.Hug,t.muted) }
     }
 }
 

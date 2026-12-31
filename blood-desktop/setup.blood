@@ -60,42 +60,77 @@ fn sorted_models(order: i32, reverse: bool) -> Vec<Choice> {
     rows
 }
 
+fn choice_mark(mut v: ui.View<Event>, c: Map<str,str>, selected: bool, z: f32) {
+    let edge = hue(c,if selected { "accent" } else { "border_strong" })
+    let fill = hue(c,if selected { "accent" } else { "field" })
+    let circle = v.style(ui.Style { bg: .Some(fill), border: .Some(edge), border_w: z, radius: 8.0*z })
+    v.row("radio",ui.Box { style: circle, w: .Fixed(16.0*z), h: .Fixed(16.0*z), align: .Center, justify: .Center }) { mut v =>
+        if selected {
+            let center = v.style(ui.Style { bg: .Some(hue(c,"on_accent")), radius: 4.0*z })
+            v.row("selected",ui.Box { style: center, w: .Fixed(8.0*z), h: .Fixed(8.0*z) }) { mut v => }
+        }
+    }
+}
+
 fn model_table(d: Desk, mut v: ui.View<Event>, t: Ink) {
     let rows = sorted_models(d.ordering,d.reverse)
-    v.col("table",ui.Box { style: t.border, gap: 1.0 }) { mut v =>
-        v.row("header",ui.Box { style: t.head, h: .Fixed(34.0), align: .Center }) { mut v =>
+    let z = d.zoom.to_f32()
+    let c = pref_colors(d.theme,d.system_dark)
+    let surface = hue(c,"surface")
+    let accent = hue(c,"accent_hover")
+    let border = hue(c,"border")
+    let head = v.style(ui.Style { bg: .Some(surface) })
+    let line = v.style(ui.Style { bg: .Some(border) })
+    let tint = surface.mix_srgb(hue(c,"accent"),0.24)
+    let stripe = v.style(ui.Style { bg: .Some(accent) })
+    let selected = v.style(ui.Style { bg: .Some(tint), hover_bg: .Some(hue(c,"field")) })
+    let hovered = v.style(ui.Style { hover_bg: .Some(surface) })
+    let optional = v.style(ui.Style { color: .Some(accent), font: ui.Font.sized(12.0*z,ui.FACE_BOLD) })
+    let recommended = v.style(ui.Style { color: .Some(hue(c,"ok")), font: ui.Font.sized(12.0*z,ui.FACE_BOLD) })
+    let full = v.width() >= 590.0*z
+    let download = if full { 97.0*z } else { 78.0*z }
+    let accuracy = if full { 158.0*z } else { 130.0*z }
+    let height = if d.panel == .Setup { std.num.max(332.0*z,v.height()-184.0*z) } else { 332.0*z }
+    v.col("table",ui.Box { style: t.border, pad: ui.Insets.all(z), min_h: height }) { mut v =>
+        v.row("header",ui.Box { style: head, h: .Fixed(35.0*z), align: .Center, pad: ui.Insets { left: 18.0*z, right: 4.0*z } }) { mut v =>
             let titles = ["Modelo","Download","FLEURS (WER / CER)"]
             for i in 0..3u64 {
                 let col = i.to_i32()+1
                 let arrow = if d.ordering != col { "↕" } else if d.reverse { "↓" } else { "↑" }
-                let w: ui.Sizing = if i == 0 { .Fill } else if i == 1 { .Fixed(97.0) } else { .Fixed(142.0) }
+                let w: ui.Sizing = if i == 0 { .Fill } else if i == 1 { .Fixed(download) } else { .Fixed(accuracy) }
                 v.row_ix(i,ui.Box { w, align: .Center }) { mut v =>
                     v.on_click(.Order(col))
+                    if i != 0 { v.space() }
                     v.text("sort","${titles[i]}  $arrow",t.h)
+                    v.space()
                 }
             }
         }
-        v.row("source",ui.Box { style: t.band, h: .Fixed(28.0), align: .Center }) { mut v =>
-            v.text("name","  Benchmark TinyASR   ·   Português (pt)   ·   399 a 400 áudios por modelo",t.muted)
+        v.row("source",ui.Box { min_h: 28.0*z, align: .Center, pad: ui.Insets { left: 15.0*z } }) { mut v =>
+            v.text_box("name","Benchmark TinyASR   ·   Português (pt)   ·   399 a 400 áudios por modelo",.Fill,.Hug,t.muted)
         }
+        v.row("source-rule",ui.Box { style: line, w: .Fill, h: .Fixed(z) }) { mut v => }
         for m in rows {
             let chosen = d.inputs[10] == m.id
-            v.row(m.id,ui.Box { align: .Center, h: .Fixed(37.0), style: if chosen { t.stripe } else { t.band } }) { mut v =>
+            v.row(m.id,ui.Box { align: .Center, min_h: 37.0*z, style: if chosen { selected } else { hovered }, pad: ui.Insets { right: 4.0*z } }) { mut v =>
                 v.on_click(.Edit(10,m.id.clone()))
-                v.text("radio",if chosen { "◉  " } else { "○  " },if chosen { t.accent } else { t.muted })
+                if chosen { v.row("stripe",ui.Box { style: stripe, w: .Fixed(3.0*z), h: .Fixed(37.0*z) }) { mut v => } }
+                v.spacer("before",.Fixed(12.0*z),.Fixed(z))
+                choice_mark(mut v,c,chosen,z)
+                v.spacer("after",.Fixed(7.0*z),.Fixed(z))
                 v.text("model",m.title,t.normal)
-                if m.id == "tinyasr" { v.text("opt","   Opcional",t.accent) }
-                else if m.id == d.setup.model { v.text("rec","   Recomendado",t.muted) }
+                if m.id == "tinyasr" { v.text("opt","   Opcional",optional) }
+                else if m.id == d.setup.model { v.text("rec","   Recomendado",recommended) }
                 v.space()
-                v.text_box("size",m.size,.Fixed(97.0),.Hug,t.normal)
-                v.text_box("scores",m.scores,.Fixed(142.0),.Hug,if m.wer < 0 { t.muted } else { t.normal })
+                v.row("size",ui.Box { w: .Fixed(download), justify: .Center }) { mut v => v.text("value",m.size,t.normal) }
+                v.row("scores",ui.Box { w: .Fixed(accuracy), justify: .Center }) { mut v => v.text("value",m.scores,if m.wer < 0 { t.muted } else { t.normal }) }
             }
+            v.row("line-${m.id}",ui.Box { style: line, w: .Fill, h: .Fixed(z) }) { mut v => }
         }
     }
     v.row("help",ui.Box { align: .Center }) { mut v =>
-        v.text("meaning","WER mede erros por palavra e CER, por caractere. Quanto menor, melhor.",t.muted)
-        v.space()
-        v.button_styled("more","Dados e fontes",t.btn,.Source)
+        v.text_box("meaning","WER mede erros por palavra e CER, por caractere. Quanto menor, melhor.",.Fill,.Hug,t.muted)
+        pref_button(mut v,"more","Dados e fontes",112.0*z,32.0*z,t.btn,.Source)
     }
     if d.sources {
         v.text_box("source","https://dkaraush.github.io/tinyasr/benchmark.html\n400 áudios para TinyASR, Tiny e Small. 399 para Base, Large v3 e Turbo. Medium sem resultado comparável.",.Fill,.Hug,t.muted)
@@ -109,70 +144,116 @@ test "missing FLEURS scores remain last in either order" {
     assert down[0].id == "tiny" && down[6].id == "medium"
 }
 
-fn wizard(d: Desk, mut v: ui.View<Event>, t: Ink) {
-    let titles = ["Primeiro, um combinado","Vamos preparar o ScribaDev","Modelo de transcrição",
-        "Separar quem falou (opcional)","Preparando o ScribaDev","Tudo pronto!"]
-    let step = d.setup.stage
-    v.scroll("wizard",ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
-        v.text_box("title",titles[step],.Fill,.Hug,t.deal)
-        if step == 0 {
-            v.text_box("intro","O ScribaDev grava direto da sua máquina, sem nenhum bot entrar na reunião. As outras pessoas podem não perceber que a gravação começou.",.Fill,.Hug,t.muted)
-            v.text("warn","• Avise no começo da call.",t.h)
-            v.text_box("ask","Vou gravar para gerar a ata, tudo bem?",.Fill,.Hug,t.normal)
-            v.text_box("permissions","• Se alguém não estiver confortável, não grave.",.Fill,.Hug,t.h)
-            v.text_box("rule","• Confira as regras da sua empresa e do cliente antes de começar.",.Fill,.Hug,t.normal)
-            v.text_box("privacy","• A ata é da conversa toda. Cuide das notas e da transcrição como cuidaria da própria reunião.",.Fill,.Hug,t.normal)
-            v.text("deal","Combinado assim? Então vamos configurar o resto.",t.muted)
-        } else if step == 1 {
-            v.text("machine","Sua máquina · ${d.setup.detail}",t.h)
-            if flavor() == .Windows {
-                v.text_box("hardware",gpu_label(d.setup.gpu),.Fill,.Hug,t.normal)
-                if d.setup.gpu.installed && d.setup.gpu.supported {
-                    let label = "Usar aceleração CUDA"
-                    v.button_styled("cuda",if d.setup.allow_cuda { "✓  $label" } else { "○  $label" },if d.setup.allow_cuda { t.primary } else { t.btn },.Run("cuda-toggle"))
-                    v.text("cuda-tip","Aceleração para Whisper. TinyASR usa a CPU.",t.muted)
-                } else { v.text_box("reason",cuda_notice(d.setup.gpu),.Fill,.Hug,t.muted) }
+fn setup_terms(mut v: ui.View<Event>, t: Ink, z: f32) {
+    v.text_box("intro","O ScribaDev grava direto da sua máquina, sem nenhum bot entrar na reunião. Isso é ótimo para a sua privacidade - e é justamente por isso que ninguém percebe sozinho. Essa parte fica com você.",.Fill,.Hug,t.muted)
+    let items = [
+        "Avise no começo da call. Um \"vou gravar para gerar a ata, tudo bem?\" resolve, e quase sempre a resposta é sim.",
+        "Se alguém não estiver confortável, não grave. Em Configurações, você pode desativar a gravação automática e gravar só quando quiser.",
+        "Veja as regras do seu contexto. As leis sobre gravar conversas mudam de país para país, e empresa ou cliente podem ter política própria e NDA. Vale conferir antes da primeira call.",
+        "A ata é da conversa toda, não só sua. Trate as notas e a transcrição com o mesmo cuidado que você trata a reunião."
+    ]
+    v.col("terms",ui.Box { pad: ui.Insets { left: 31.0*z, top: 6.0*z, bottom: 4.0*z } }) { mut v =>
+        for i in 0..items.len() {
+            v.row_ix(i,ui.Box { gap: 3.0*z }) { mut v =>
+                v.text("bullet","•",t.h)
+                v.text_box("term",items[i],.Fill,.Hug,t.normal)
             }
-            v.text("choice","Modelo recomendado · ${d.setup.model}",t.normal)
-            v.button_styled("fast","Instalação Expressa · aplicar as recomendações",if d.setup.advanced { t.btn } else { t.primary },.Advanced(false))
-            v.button_styled("advanced","Instalação Avançada · escolher modelo e componentes",if d.setup.advanced { t.primary } else { t.btn },.Advanced(true))
-        } else if step == 2 {
-            v.text_box("subtitle","Escolha um modelo para transcrever localmente. A recomendação considera o hardware desta máquina.",.Fill,.Hug,t.muted)
-            model_table(d,mut v,t)
-            if d.inputs[10] == "tinyasr" {
-                v.row("language",ui.Box { gap: 6.0 }) { mut v =>
-                    let options = ["auto","pt","en","es","it"]
-                    let labels = ["TinyLID","Português","Inglês","Espanhol","Italiano"]
-                    for i in 0..options.len() {
-                        v.button_styled(options[i],labels[i],if d.inputs[11] == options[i] { t.primary } else { t.btn },.Edit(11,options[i].clone()))
-                    }
-                }
-            }
-        } else if step == 3 {
-            v.text_box("voices","A nota mostra quem disse o quê. Você pode pular esta etapa e ativar a diarização depois em Configurações.",.Fill,.Hug,t.muted)
-            v.text("status",if d.setup.voices { "Modelos instalados e verificados." } else { "Modelos indisponíveis neste pacote." },t.normal)
-            v.text("detect","1   Detecção de fala",t.h)
-            v.text("speech","O modelo pyannote identifica os trechos em que cada pessoa fala.",t.normal)
-            v.text("group","2   Agrupamento das vozes",t.h)
-            v.text("match","O WeSpeaker compara os trechos e agrupa as falas de cada participante.",t.normal)
-            v.text("process","3   Processamento local",t.h)
-            v.text_box("cpu","O motor sherpa-onnx usa a CPU. A separação pode aumentar o tempo de processamento da nota.",.Fill,.Hug,t.normal)
-        } else if step == 4 {
-            v.text("progress","Baixando e verificando ${d.inputs[10]}…",t.normal)
-        } else {
-            v.text_box("finish","Modelo verificado. Você pode iniciar uma gravação na tela principal e ajustar a detecção nas configurações.",.Fill,.Hug,t.normal)
         }
     }
-    v.row("nav",ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-        if step > 0 && step < 4 { v.button_styled("back","Voltar",t.btn,.SetupStep(false)) }
-        v.space()
-        if step == 0 { v.button_styled("deal","Entendi, combinado",t.primary,.SetupStep(true)) }
-        if step == 1 || step == 2 { v.button_styled("next","Continuar",t.primary,.SetupStep(true)) }
-        if step == 3 {
-            v.button_styled("skip","Pular por enquanto",t.btn,.Install(false))
-            if d.setup.voices { v.button_styled("enable","Ativar e continuar",t.primary,.Install(true)) }
+    v.text_box("deal","Combinado assim? Então vamos configurar o resto.",.Fill,.Hug,t.muted)
+}
+
+fn setup_device(d: Desk, mut v: ui.View<Event>, t: Ink, z: f32) {
+    let c = pref_colors(d.theme,d.system_dark)
+    v.text_box("intro","Analisamos sua máquina e recomendamos a melhor configuração. Nada sai do seu computador.",.Fill,.Hug,t.muted)
+    v.row("machine",ui.Box {}) { mut v =>
+        v.text("label","Sua máquina: ",t.h)
+        v.text_box("detail",d.setup.detail,.Fill,.Hug,t.normal)
+    }
+    v.col("choices",ui.Box { pad: ui.Insets { left: 31.0*z, top: 6.0*z, bottom: 4.0*z } }) { mut v =>
+        if flavor() == .Windows && (d.setup.gpu.installed || !d.setup.gpu.name.is_empty()) {
+            v.text_box("hardware",gpu_label(d.setup.gpu),.Fill,.Hug,t.normal)
+            if d.setup.gpu.installed && d.setup.gpu.supported {
+                v.button_styled("cuda",if d.setup.allow_cuda { "✓  Usar aceleração CUDA" } else { "○  Usar aceleração CUDA" },if d.setup.allow_cuda { t.primary } else { t.btn },.Run("cuda-toggle"))
+                v.text_box("cuda-tip","Aceleração para Whisper. TinyASR usa a CPU.",.Fill,.Hug,t.muted)
+            } else { v.text_box("reason",cuda_notice(d.setup.gpu),.Fill,.Hug,t.muted) }
         }
-        if step == 5 { v.button_styled("use","Começar a usar",t.primary,.Save) }
+        v.text_box("choice","• Modelo recomendado para esta máquina: ${d.setup.model}.",.Fill,.Hug,t.muted)
+        v.text_box("cpu","• A separação de vozes é opcional e usa a CPU local.",.Fill,.Hug,t.muted)
+    }
+    let labels = ["Instalação Expressa - aplicar as recomendações e baixar tudo","Instalação Avançada - escolher modelo e componentes"]
+    for i in 0..labels.len() {
+        let advanced = i == 1
+        v.row_ix(i,ui.Box { gap: 7.0*z, align: .Center, min_h: 16.0*z }) { mut v =>
+            v.on_click(.Advanced(advanced))
+            choice_mark(mut v,c,d.setup.advanced == advanced,z)
+            v.text_box("plan",labels[i],.Fill,.Hug,t.normal)
+        }
+    }
+}
+
+fn setup_voices(d: Desk, mut v: ui.View<Event>, t: Ink, z: f32) {
+    v.text_box("voices","Com a separação de vozes, a nota mostra quem disse o quê (\"Participante 1\", \"Participante 2\"...). Os modelos são locais. Você pode pular esta etapa e decidir depois em Configurações → Gravação.",.Fill,.Hug,t.muted)
+    v.text_box("status",if d.setup.voices { "Modelos instalados e verificados. Não é preciso criar uma conta nem usar um token." } else { "Modelos indisponíveis neste pacote." },.Fill,.Hug,t.normal)
+    let headings = ["Detecção de fala.","Agrupamento das vozes.","Processamento local."]
+    let body = ["O modelo pyannote identifica os trechos em que cada pessoa fala.",
+        "O WeSpeaker compara os trechos e agrupa as falas de cada participante remoto.",
+        "O motor sherpa-onnx usa a CPU, inclusive quando a transcrição usa a GPU. A separação pode aumentar o tempo de processamento da nota."]
+    v.col("steps",ui.Box { gap: 14.0*z, pad: ui.Insets { left: 8.0*z, top: 10.0*z } }) { mut v =>
+        for i in 0..headings.len() {
+            v.row_ix(i,ui.Box {}) { mut v =>
+                v.text_box("number","${i+1}",.Fixed(24.0*z),.Hug,t.accent)
+                v.col("info",ui.Box {}) { mut v =>
+                    v.text_box("heading",headings[i],.Fill,.Hug,t.h)
+                    v.text_box("body",body[i],.Fill,.Hug,t.normal)
+                }
+            }
+        }
+    }
+}
+
+fn wizard(d: Desk, mut v: ui.View<Event>, base: Ink) {
+    let titles = ["Primeiro, um combinado","Vamos preparar o ScribaDev","Modelo de transcrição",
+        "Separar quem falou (opcional)","Baixando o que falta","Tudo pronto!"]
+    let step = d.setup.stage
+    let z = d.zoom.to_f32()
+    let t = settings_ink(d,mut v,base)
+    let inset = ui.Insets { left: 31.0*z, top: 28.0*z, right: 31.0*z, bottom: 23.0*z }
+    v.col("wizard",ui.Box { h: .Fill, gap: 6.0*z, pad: inset }) { mut v =>
+        v.scroll("step-$step",ui.Box { h: .Fill, gap: 6.0*z }) { mut v =>
+            v.text_box("title",titles[step],.Fill,.Fixed(25.0*z),t.deal)
+            if step == 0 { setup_terms(mut v,t,z) }
+            else if step == 1 { setup_device(d,mut v,t,z) }
+            else if step == 2 {
+                v.text_box("subtitle","Escolha um modelo para transcrever localmente. A recomendação considera o hardware desta máquina.",.Fill,.Fixed(20.0*z),t.muted)
+                model_table(d,mut v,t)
+                if d.inputs[10] == "tinyasr" {
+                    selector(d,mut v,t,11,"Idioma",68.0,["auto","pt","en","es","it"],["Automático (TinyLID)","Português","Inglês","Espanhol","Italiano"])
+                }
+            } else if step == 3 { setup_voices(d,mut v,t,z) }
+            else if step == 4 {
+                v.text_box("intro","Só nesta primeira vez. Os downloads vão para a sua máquina e ficam lá.",.Fill,.Hug,t.muted)
+                v.spacer("gap",.Fill,.Fixed(16.0*z))
+                v.row("progress",ui.Box { style: t.field, h: .Fixed(26.0*z), align: .Center, justify: .Center }) { mut v =>
+                    v.text("progress","Baixando e verificando ${d.inputs[10]}…",t.normal)
+                }
+            } else {
+                v.text_box("finish","Modelo verificado. Ajuste a detecção de chamadas em Configurações. Boa reunião!",.Fill,.Hug,t.muted)
+            }
+        }
+        if step != 4 {
+            v.row("nav",ui.Box { h: .Fixed(32.0*z), align: .Center, gap: 6.0*z }) { mut v =>
+                if step > 0 && step < 4 { pref_button(mut v,"back","Voltar",65.0*z,32.0*z,t.btn,.SetupStep(false)) }
+                v.space()
+                if step == 0 { pref_button(mut v,"deal","Entendi, combinado",141.0*z,30.0*z,t.primary,.SetupStep(true)) }
+                if step == 1 || step == 2 { pref_button(mut v,"next","Continuar",86.0*z,30.0*z,t.primary,.SetupStep(true)) }
+                if step == 3 {
+                    pref_button(mut v,"skip","Pular por enquanto",136.0*z,32.0*z,t.btn,.Install(false))
+                    if d.setup.voices { pref_button(mut v,"enable","Ativar e continuar",132.0*z,30.0*z,t.primary,.Install(true)) }
+                }
+                if step == 5 { pref_button(mut v,"use","Começar a usar",116.0*z,30.0*z,t.primary,.Save) }
+            }
+        }
     }
 }
 

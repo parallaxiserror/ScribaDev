@@ -10,6 +10,8 @@ extern service Tiny {
     @indirect fn prompt(fnptr: u64, file: u64, @ptr prompt: [u8], a: u64, b: u64, weight: f32)
     @indirect fn push(fnptr: u64, file: u64, @ptr data: [f32], n: u64)
     @indirect fn next(fnptr: u64, file: u64) -> u64
+    @indirect fn session(fnptr: u64, model: u64, @ptr code: [u8], clock: u64, beam: u32, low_cpu: i32, @ptr mut error: [u8], cap: u64) -> u64
+    @indirect fn feed(fnptr: u64, session: u64, @ptr data: [f32], n: u64) -> u64
     @indirect fn version(fnptr: u64) -> u32
     @indirect fn call(fnptr: u64, handle: u64)
 }

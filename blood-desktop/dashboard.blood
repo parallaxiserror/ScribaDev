@@ -8,16 +8,17 @@ struct Meeting {
     minutes: i64
     people: i64
 }
-struct TaskRow { folder: str, detail: str, key: str, client: str }
+struct TaskRow { folder: str, detail: str, key: str, client: str, label: str = "" }
 struct Dashboard {
     total: i64 = 0
     clients: i64 = 0
     minutes: i64 = 0
     rows: Vec<Meeting> = []
+    customers: Vec<str> = []
     tasks: Vec<TaskRow> = []
 }
 
-fn dashboard(dir: str, term: str, home: bool, expanded: bool, group: u64, days: i64) -> Dashboard needs { Sql, std.Unsafe, std.sys.Fs } fails { DbError } {
+fn dashboard(dir: str, term: str, home: bool, expanded: bool, group: u64, days: i64, by_label: bool, filters: NoteFilters) -> Dashboard needs { Sql, std.Unsafe, std.sys.Fs, std.sys.Clock } fails { DbError } {
     let path = std.path.join(dir,"index.db")
     if !exists(path) { return Dashboard {} }
     let db = database(path,1)?
@@ -34,7 +35,7 @@ fn dashboard(dir: str, term: str, home: bool, expanded: bool, group: u64, days: 
         value.minutes = Sql.integer(counts,2)/60
     }
     if !expanded {
-        let .Some(q) = parse_search(["search","--",term.clone()]) else { fail .Query }
+        let .Some(q) = notes_query(if home { NoteFilters {} } else { filters.clone() },term) else { fail .Query }
         let query = query_for(q)
         query.sql = query.sql.replace("SELECT m.*","SELECT m.title,m.client,m.started_at,m.duration_s,m.folder,(SELECT count(*) FROM participants p WHERE p.meeting_id=m.id)")
         let rows = prepare(db,query.sql)?
@@ -50,18 +51,44 @@ fn dashboard(dir: str, term: str, home: bool, expanded: bool, group: u64, days: 
         }
     }
     if !home { return value }
-    let clause = if group == 1 { " AND upper(a.label)='BLOQUEANTE'" } else { "" }
-    if !expanded && days > 0 && days <= 3650 {
-        clause.push(" AND m.started_at>=date('now','localtime','-$days days')")
+    let clause = if group == 1 { " AND (upper(a.label) LIKE '%BLOQUEANTE%' OR upper(a.label) LIKE '%BLOCK%')" } else { "" }
+    // WinSQLite builds can omit the localtime modifier. Bind the local clock on both platforms.
+    let recent = !expanded && days > 0 && days <= 3650
+    if recent {
+        clause.push(" AND datetime(m.started_at)>=datetime(?,?)")
     }
+    let priority = if expanded && by_label { "CASE WHEN upper(a.label) LIKE '%BLOQUEANTE%' OR upper(a.label) LIKE '%BLOCK%' THEN 0 WHEN upper(a.label) LIKE '%ABERTO%' OR upper(a.label) LIKE '%OPEN%' THEN 1 ELSE 2 END," } else { "" }
     let cap = if expanded { "1000" } else { "5" }
-    let tasks = prepare(db,"SELECT m.folder,a.text,a.key,m.client FROM action_items a JOIN meetings m ON a.meeting_id=m.id WHERE a.state=?$clause ORDER BY m.started_at DESC,a.position LIMIT $cap")?
+    let tasks = prepare(db,"SELECT m.folder,a.text,a.key,m.client,a.label FROM action_items a JOIN meetings m ON a.meeting_id=m.id WHERE a.state=?$clause ORDER BY ${priority}m.started_at DESC,a.position LIMIT $cap")?
     defer { let _ = Sql.finalize(tasks) }
     bind(tasks,1,["open","open","done","dismissed","archived"][group])?
-    while next(tasks)? {
-        value.tasks.push(TaskRow { folder: column(tasks,0)?, detail: column(tasks,1)?, key: column(tasks,2)?, client: column(tasks,3)? })
+    if recent {
+        bind(tasks,2,local_now()?)?
+        bind(tasks,3,"-${days} days")?
     }
+    while next(tasks)? {
+        let customer = column(tasks,3)?
+        if expanded && !customer.is_empty() && !value.customers.contains(customer) { value.customers.push(customer.clone()) }
+        value.tasks.push(TaskRow { folder: column(tasks,0)?, detail: column(tasks,1)?, key: column(tasks,2)?, client: customer, label: column(tasks,4)? })
+    }
+    value.customers.sort()
     value
+}
+
+fn archive_candidates(days: i64) -> Vec<TaskRow> needs { Sql, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { DbError } {
+    let out: Vec<TaskRow> = []
+    let path = std.path.join(profile(),"index.db")
+    if days <= 0 || !exists(path) { return out }
+    let db = database(path,1)?
+    defer { let _ = Sql.close(db) }
+    let q = prepare(db,"SELECT m.folder,a.text,a.key,m.client FROM action_items a JOIN meetings m ON a.meeting_id=m.id WHERE a.state='open' AND datetime(m.started_at)<datetime(?,?) ORDER BY m.folder,a.position")?
+    defer { let _ = Sql.finalize(q) }
+    bind(q,1,local_now()?)?
+    bind(q,2,"-${days} days")?
+    while next(q)? {
+        out.push(TaskRow { folder: column(q,0)?, detail: column(q,1)?, key: column(q,2)?, client: column(q,3)? })
+    }
+    out
 }
 
 fn display_time(start: str) -> str {

@@ -1,30 +1,71 @@
 namespace scriba_cli
 
-fn chat_view(d: Desk, mut v: ui.View<Event>, t: Ink) {
-    v.scroll("history",ui.Box { h: .Fill, gap: 9.0 }) { mut v =>
-        v.col("welcome",ui.Box { style: t.box }) { mut v =>
-            v.text_box("hint","Pergunte sobre esta reunião. Por padrão respondo pelo resumo. Para consultar as falas, ative a busca na transcrição.",.Fill,.Hug,t.normal)
-        }
-        for i in 0..d.history.len() {
-            let user = i%2 == 0
-            v.row_ix(i,ui.Box { gap: 8.0 }) { mut v =>
-                if user { v.space() }
-                v.col("bubble",ui.Box { style: if user { t.stripe } else { t.box }, w: .Fixed(v.width()*0.78) }) { mut v =>
-                    let lines = d.history[i].lines()
-                    for j in 0..lines.len() { v.text_box("line-$j",lines[j],.Fill,.Hug,t.normal) }
-                }
+fn chat_bubble(mut v: ui.View<Event>, t: Ink, z: f32, index: u64, msg: str, user: bool, style: ui.StyleId) {
+    if msg.is_empty() { return }
+    let lines = msg.lines()
+    let width = 0.0f32
+    let font = ui.Font.sized(15.0*z,0)
+    let fence = ""
+    for line in lines {
+        let block = note_block(mut fence,line)
+        let natural = v.measure_text(block.text,font) + if line.starts_with("- ") { 28.0*z } else { 0.0 }
+        if natural > width { width = natural }
+    }
+    width += 37.0*z
+    let cap = (v.width()-24.0*z)*0.86
+    if width > cap { width = cap }
+    let body = v.style(ui.Style { font })
+    v.row_ix(index,ui.Box {}) { mut v =>
+        if user { v.space() }
+        v.col("bubble",ui.Box { style, gap: 5.0*z, w: .Fixed(width) }) { mut v =>
+            let code = ""
+            for j in 0..lines.len() {
+                let block = note_block(mut code,lines[j])
+                if block.text.is_empty() { continue }
+                if block.style == .Heading || block.style == .Section || block.style == .Strong || block.style == .Code {
+                    note_render(mut v,t,j,block)
+                } else { v.text_box("line-$j",block.text,.Fill,.Hug,body) }
             }
         }
     }
-    v.row("mode",ui.Box { gap: 8.0, align: .Center }) { mut v =>
-        v.button_styled("back","‹ Voltar",t.gear,.Go(.Read))
-        v.button_styled("mode",if d.full_chat { "☑  buscar na transcrição" } else { "☐  buscar na transcrição" },t.gear,.ChatMode)
-        v.space()
-        v.button_styled("clear","Limpar",t.gear,.ClearChat)
+}
+
+fn chat_view(d: Desk, mut v: ui.View<Event>, t: Ink) {
+    let z = d.zoom.to_f32()
+    let light = d.theme == "light" || d.theme == "system" && !d.system_dark
+    let assistant: u32 = if light { 0xfbfbfc } else if d.theme == "vscode" { 0x222223 } else if d.theme == "sublime" { 0x313a44 } else { 0x2b2b28 }
+    let mine: u32 = if light { 0xc3daec } else if d.theme == "vscode" { 0x1c2d38 } else if d.theme == "sublime" { 0x38495c } else { 0x433029 }
+    let card = ui.Style { bg: .Some(ui.Color.from_rgb(assistant,1.0)), radius: 13.0*z, pad: ui.Insets.xy(17.0*z,11.0*z) }
+    let incoming = v.style(card)
+    let outgoing = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(mine,1.0)), ..card })
+    let area = v.style(ui.Style { pad: ui.Insets.xy(2.0*z,2.0*z) })
+    v.scroll("history",ui.Box { h: .Fill, gap: 8.0*z, style: area }) { mut v =>
+        let intro = if d.has_transcript { "Pergunte sobre esta reunião. Por padrão respondo pelo resumo (rápido). Para detalhes que só aparecem na fala, ligue \"buscar na transcrição\" acima — eu vasculho a transcrição inteira e uso só os trechos relevantes." }
+            else { "Pergunte sobre esta reunião (esta nota não tem transcrição salva; uso o resumo)." }
+        chat_bubble(mut v,t,z,0,intro,false,incoming)
+        if d.chat_cleared {
+            v.text_box("cleared","Contexto limpo — a conversa recomeça do zero.",.Fill,.Hug,t.caption)
+        }
+        for i in 0..d.history.len() {
+            let user = i%2 == 0
+            chat_bubble(mut v,t,z,i+1,d.history[i],user,if user { outgoing } else { incoming })
+        }
+        if d.chat_pending { chat_bubble(mut v,t,z,d.history.len()+1,d.question,true,outgoing) }
     }
-    v.row("chat",ui.Box { gap: 6.0 }) { mut v =>
-        field_input(d,mut v,t,15,"Pergunte sobre esta reunião…")
-        v.button_styled("ask","Perguntar",t.primary,.Run("chat"))
+    v.row("mode",ui.Box { gap: 6.0*z, align: .Center, h: .Fixed(22.0*z) }) { mut v =>
+        if d.has_transcript {
+            v.button_box("mode",if d.full_chat { "●" } else { "○" },.Fixed(40.0*z),.Fixed(20.0*z),if d.full_chat { t.primary } else { t.btn },.ChatMode)
+            v.text("help",if v.width() < 440.0*z { "buscar na transcrição" } else { "buscar na transcrição (mais preciso; +1 chamada)" },t.muted)
+            v.on_click(.ChatMode)
+        }
+        v.space()
+        v.button_styled("clear","Limpar",t.micro,.ClearChat)
+        v.button_styled("back","Voltar",t.micro,.Go(.Read))
+    }
+    v.row("chat",ui.Box { gap: 6.0*z, align: .Center }) { mut v =>
+        v.field("question","Pergunte sobre esta reunião…",d.inputs[15],ui.FieldSpec { style: t.field, h: .Fixed(34.0*z) }) { move s => Event.Edit(15,move s) }
+        v.on_key(.Enter,ui.Mods {},.Run("chat"))
+        v.button_box("ask",if d.chat_pending { "Aguarde…" } else { "Perguntar" },.Fixed(88.0*z),.Fixed(30.0*z),t.primary,.Run("chat"))
     }
     v.key(.Escape,ui.Mods {},.Go(.Read))
 }

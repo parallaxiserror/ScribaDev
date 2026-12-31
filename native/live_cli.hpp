@@ -53,11 +53,13 @@ static int liveCommand(const Profile& profile,const QStringList& args) {
         if(window>=0&&line.start<seconds-window)continue;
         const auto who=line.stream=="mic"?QStringLiteral("Você"):QStringLiteral("Outros");
         const auto at=origin.addMSecs(qRound64(line.start*1000)).toString("HH:mm:ss");
-        result.append(QJsonObject{{"at",at.isEmpty()?QJsonValue(QJsonValue::Null):QJsonValue(at)},
-            {"offset_s",qRound64(line.start*10)/10.},{"who",who},{"text",line.text}});
+        QJsonObject item{{"at",at.isEmpty()?QJsonValue(QJsonValue::Null):QJsonValue(at)},
+            {"offset_s",qRound64(line.start*10)/10.},{"who",who},{"text",line.text}};
+        if(line.partial)item["partial"]=true;
+        result.append(item);
         if(!json){
             const auto stamp=at.isEmpty()?QString("+%1:%2").arg(qint64(line.start)/60,2,10,QChar('0')).arg(qint64(line.start)%60,2,10,QChar('0')):at;
-            display<<QString("[%1] %2: %3").arg(stamp,who,line.text);
+            display<<QString("[%1] %2: %3").arg(stamp,who,line.text)+(line.partial?" …":"");
         }
     }
     if(json){

@@ -58,7 +58,7 @@ inline const Field fields[] = {
     {"f", "whisper.language", "Idioma", "_WHISPER_LANGS", "pt", 0, 0, 0.5,
         "", "", ""},
     {"ap", "whisper.live", "Transcrever ao vivo", "check", false, 0, 0, 0.5,
-        "mostra na tela inicial o que está sendo dito, enquanto a call acontece", "", ""},
+        "Whisper ou TinyASR local · trechos em cinza ainda podem mudar", "", ""},
     {"cl", "whisper.cloud_base_url", "Endpoint", "text", "", 0, 0, 0.5,
         "", "vazio = Groq", "URL do serviço compatível com OpenAI. Vazio usa a Groq."},
     {"cl", "whisper.cloud_api_key", "Chave da API", "secret", "", 0, 0, 0.5,

@@ -1,0 +1,193 @@
+namespace scriba_cli
+
+// Compatible with the desktop profile's vocab_learned.json. Editing the
+// disposition of a term must preserve meeting IDs and unknown metadata.
+struct LearnedWord {
+    key: str
+    term: str
+    status: str
+    meetings: u64
+}
+
+fn learned_rows(data: [u8]) -> Vec<LearnedWord> fails { DbError } {
+    let rows = Vec.new<LearnedWord>()
+    let root = std.json.Cursor.new(data)
+    let terms = root.field("terms") catch { _ => fail .Query }
+    loop {
+        let .Some(entry) = terms.next_field() catch { _ => fail .Query } else { break }
+        let key = entry.key_str() catch { _ => fail .Query }
+        let term = entry.value.str_or("term","") catch { _ => fail .Query }
+        let status = entry.value.str_or("status","") catch { _ => fail .Query }
+        if key.is_empty() || term.trim().is_empty() { continue }
+        if status != "aceito" && status != "recusado" && status != "pendente" { continue }
+        let n: u64 = 0
+        if status == "pendente" {
+            let ids = entry.value.field("meetings") catch { _ => continue }
+            loop {
+                let .Some(item) = ids.next_elem() catch { _ => fail .Query } else { break }
+                n += 1
+            }
+            if n < 2 { continue }
+        }
+        rows.push(LearnedWord { key: key.clone(), term: term.trim(), status: status.clone(), meetings: n })
+    }
+    rows.sort_by(|a,b| {
+        if a.meetings != b.meetings {
+            if a.meetings > b.meetings { return .Less }
+            return .Greater
+        }
+        let x = std.text.lower(a.term)
+        let y = std.text.lower(b.term)
+        if x < y { .Less } else if x > y { .Greater } else { .Equal }
+    })
+    rows
+}
+
+fn learned_words() -> Vec<LearnedWord> needs { std.sys.Env, std.sys.Fs } {
+    let file = std.path.join(profile(),"vocab_learned.json")
+    if !exists(file) { return [] }
+    let bytes = read_object(file) catch { _ => return [] }
+    learned_rows(bytes) catch { _ => [] }
+}
+
+fn changed_terms(data: [u8], key: str, status: str) -> str fails { DbError } {
+    if status != "aceito" && status != "recusado" { fail .Query }
+    let rows = learned_rows(data)?
+    let root = std.json.Cursor.new(data)
+    let terms = root.field("terms") catch { _ => fail .Query }
+    let raw = terms.raw() catch { _ => fail .Query }
+    let changes = Vec.new<Property>()
+    for item in rows {
+        if key.is_empty() {
+            if item.status != "pendente" || status != "aceito" { continue }
+        } else if item.key != key { continue }
+        let old = std.json.Cursor.new(raw).field(item.key) catch { _ => fail .Query }
+        let value = old.raw() catch { _ => fail .Query }
+        changes.push(Property { key: item.key.clone(), raw: change_json(value,[quoted("status",status)])? })
+    }
+    if changes.is_empty() { fail .Query }
+    change_json(data,[Property { key: "terms", raw: change_json(raw,changes)? }])?
+}
+
+fn change_words(key: str, status: str) needs { std.sys.Env, std.sys.Fs } fails { DbError } {
+    let file = std.path.join(profile(),"vocab_learned.json")
+    let before = read_object(file)?
+    let after = changed_terms(before,key,status)?
+    store_text(file,after)?
+}
+
+fn merge_vocabulary(manual: str, rows: Vec<LearnedWord>) -> str {
+    let words = manual.clone()
+    if rows.is_empty() { return words }
+    let known = vocabulary(manual)
+    let has_separator = words.contains(",") || words.contains(";") || words.contains("\n")
+    for item in rows {
+        if item.status != "aceito" { continue }
+        let key = word_key(item.term)
+        if key.len() < 2 || known.exact.contains(key) { continue }
+        if !has_separator {
+            // Preserve the existing split-on-whitespace convention when
+            // appending phrases that need comma delimiters.
+            words = std.text.join(manual.split_whitespace(),", ")
+            has_separator = true
+        }
+        if !words.is_empty() { words.push(", ") }
+        words.push(item.term)
+        known.exact.insert(key,item.term.clone())
+    }
+    words
+}
+
+fn speech_vocabulary(manual: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    merge_vocabulary(manual,learned_words())
+}
+
+fn learned_panel(d: Desk, mut v: ui.View<Event>, t: Ink) {
+    let z = d.zoom.to_f32()
+    for status in ["pendente","aceito","recusado"] {
+        let pending = status == "pendente"
+        let accepted = status == "aceito"
+        let count: u64 = 0
+        for item in d.learned { if item.status == status { count += 1 } }
+        if !accepted && count == 0 { continue }
+        let name = if pending { "Sugestões das reuniões" } else if accepted { "Aprendidos com as reuniões" } else { "Ignorados" }
+        let title = if count == 0 { name.clone() } else { "$name ($count)" }
+        pref_group(mut v,t,z,status,title) { mut v =>
+            if count == 0 {
+                v.col("empty",ui.Box { pad: ui.Insets { top: 6.0*z } }) { mut v =>
+                    v.text_box("learn","Os termos técnicos das suas reuniões aparecem aqui quando se repetem em 2 ou mais reuniões. Você decide quais entram no vocabulário.",.Fill,.Hug,t.muted)
+                }
+            } else {
+                let filter = accepted && count > 12
+                if filter {
+                    v.field("filter","Filtrar termos…",d.word_filter,ui.FieldSpec { style: t.field, h: .Fixed(34.0*z) }) { move value => Event.WordFilter(move value) }
+                }
+                let query = std.text.lower(d.word_filter.trim())
+                for item in d.learned {
+                    if item.status != status || (filter && !std.text.lower(item.term).contains(query)) { continue }
+                    v.row(item.key,ui.Box { align: .Center, gap: 6.0*z }) { mut v =>
+                        if pending {
+                            v.text_box("name","${item.term} · em ${item.meetings} reuniões",.Fill,.Hug,t.h)
+                            v.button_styled("accept","Adicionar",t.btn,.WordStatus(item.key.clone(),"aceito"))
+                            v.button_styled("ignore","Ignorar",t.btn,.WordStatus(item.key.clone(),"recusado"))
+                        } else {
+                            let caption = if accepted { "${item.term}  ×" } else { "${item.term}  +" }
+                            v.button_styled("toggle",caption,t.btn,.WordStatus(item.key.clone(),if accepted { "recusado" } else { "aceito" }))
+                        }
+                    }
+                }
+                if pending && count > 1 {
+                    v.button_styled("accept-all","Adicionar as $count",t.btn,.WordStatus("","aceito"))
+                }
+            }
+        }
+    }
+}
+
+test "vocabulary status, repeat threshold, metadata preservation and manual term precedence" {
+    let before = std.bytes.of_str("{\"v\":2,\"terms\":{\"a\":{\"term\":\"CRM\",\"status\":\"pendente\",\"meetings\":[1]},\"b\":{\"term\":\"Área Azul\",\"status\":\"pendente\",\"meetings\":[1,2]},\"c\":{\"term\":\"sap\",\"status\":\"aceito\"}}}")
+    let next = changed_terms(before,"","aceito") catch { _ => "" }
+    assert next.contains("\"v\":2") && next.contains("\"meetings\":[1,2]") && next.contains("\"pendente\"")
+    let rows = learned_rows(std.bytes.of_str(next)) catch { _ => [] }
+    assert rows.len() == 2
+    assert merge_vocabulary("SAP SE80",rows) == "SAP, SE80, Área Azul"
+    let ignored = changed_terms(std.bytes.of_str(next),"b","recusado") catch { _ => "" }
+    let after = learned_rows(std.bytes.of_str(ignored)) catch { _ => [] }
+    assert merge_vocabulary("SAP SE80",after) == "SAP SE80"
+    assert (try changed_terms(before,"b","unknown")).is_err()
+}
+
+fn set_word_line(text: str, line: u64, value: str) -> str {
+    let lines = text.split("\n")
+    if line > lines.len() { return text.clone() }
+    if line == lines.len() { lines.push(value.clone()) }
+    else { lines[line] = value.clone() }
+    std.text.join(lines,"\n")
+}
+
+fn vocabulary_input(d: Desk, mut v: ui.View<Event>, t: Ink) {
+    let z = d.zoom.to_f32()
+    let field = v.lookup_style(t.field)
+    let editor = v.style(ui.Style { pad: ui.Insets.xy(15.0*z,10.0*z), ..field })
+    let entry = v.style(ui.Style { bg: field.bg, color: field.color, font: field.font, pad: ui.Insets.zero() })
+    let lines = d.inputs[12].split("\n")
+    v.col("terms",ui.Box { style: editor, min_h: 192.0*z }) { mut v =>
+        for i in 0..lines.len() {
+            v.field("line-$i","",lines[i],ui.FieldSpec { style: entry, h: .Fixed(24.0*z) }) { move value => Event.WordLine(i,move value) }
+        }
+        if !d.inputs[12].is_empty() && !d.inputs[12].ends_with("\n") {
+            let n = lines.len()
+            v.field("line-$n","Nova linha…","",ui.FieldSpec { style: entry, h: .Fixed(24.0*z) }) { move value => Event.WordLine(n,move value) }
+        }
+        if d.inputs[12].is_empty() {
+            v.text_box("hint","Ex.: SAP ABAP BAPI CDS Fiori OData, nomes de clientes, produtos e projetos, jargão da sua área. Separe por espaço, vírgula ou linha.",.Fill,.Hug,t.muted)
+        }
+    }
+}
+
+test "editable vocabulary lines preserve adjacent phrases and support insertion" {
+    assert set_word_line("",0,"Área Azul") == "Área Azul"
+    assert set_word_line("Área Azul",1,"SE80") == "Área Azul\nSE80"
+    assert set_word_line("Área Azul\nSE80",0,"SAP") == "SAP\nSE80"
+    assert vocabulary("SAP, sap, SE80, Área Azul").exact.len() == 3
+}

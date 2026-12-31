@@ -14,7 +14,7 @@ fn selector(d: Desk, mut v: ui.View<Event>, t: Ink, slot: u64, label: str, width
             break
         }
     }
-    v.row_ix(1000+slot,ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+    v.row_ix(1000+slot,ui.Box { align: .Center }) { mut v =>
         v.text_box("label",label,.Fixed(width*d.zoom.to_f32()),.Hug,t.normal)
         v.row("selector",ui.Box { w: .Fill, style: t.field, h: .Fixed(34.0*d.zoom.to_f32()), align: .Center }) { mut v =>
             v.on_click(.Dropdown(slot))
@@ -36,6 +36,9 @@ fn selector(d: Desk, mut v: ui.View<Event>, t: Ink, slot: u64, label: str, width
                     v.button_styled(items[i],titles[i],if d.inputs[slot] == items[i] { t.selected } else { t.tab },.Edit(slot,items[i].clone()))
                 }
                 if slot == 11 { field_row(d,mut v,t,11,"Outro código") }
+                if slot >= 16 && d.form[slot-16].table == "summary" && d.form[slot-16].key.ends_with("model") {
+                    field_row(d,mut v,t,slot,"ID personalizado")
+                }
             }
         }
     }
@@ -45,7 +48,8 @@ fn speech_preferences(d: Desk, mut v: ui.View<Event>, t: Ink) {
     let engine = speech_slot(d,"engine")
     let device = speech_slot(d,"device")
     if engine == 0 || device == 0 { return }
-    v.col("speech",ui.Box { gap: 6.0, style: t.band }) { mut v =>
+    let z = d.zoom.to_f32()
+    v.col("speech",ui.Box { gap: 6.0*z }) { mut v =>
         selector(d,mut v,t,engine,"Motor",42.0,["local","cloud"],["Local (Whisper ou TinyASR)","Nuvem (API compatível)"])
         selector(d,mut v,t,11,"Idioma",42.0,["pt","auto","en","es","fr","de","it"],["Português","Automático","Inglês","Espanhol","Francês","Alemão","Italiano"])
         if d.inputs[engine] != "cloud" {
@@ -58,19 +62,21 @@ fn speech_preferences(d: Desk, mut v: ui.View<Event>, t: Ink) {
                 names.push(item.title.clone())
             }
             let compact = d.inputs[10] == "tinyasr"
-            v.text("group",if compact { "TinyASR + TinyLID" } else { "Whisper" },t.muted)
-            v.col("local",ui.Box { style: t.border, gap: 6.0 }) { mut v =>
-                selector(d,mut v,t,10,"Modelo",60.0,ids,names)
+            pref_group(mut v,t,z,"local",if compact { "TinyASR + TinyLID" } else { "Whisper" }) { mut v =>
+                selector(d,mut v,t,10,"Modelo",64.0,ids,names)
                 v.row("measures",ui.Box { align: .Center }) { mut v =>
                     v.text_box("fleurs","FLEURS em português (WER / CER) · $score",.Fill,.Hug,t.muted)
-                    v.button_styled("compare",if d.dropdown == 10 { "Fechar comparação" } else { "Comparar modelos…" },t.btn,.Dropdown(10))
+                    pref_button(mut v,"compare",if d.dropdown == 10 { "Fechar comparação" } else { "Comparar modelos…" },142.0*z,32.0*z,t.btn,.Dropdown(10))
                 }
-                if compact { v.text("tiny","Plugin opcional · CPU",t.muted) }
+                if compact {
+                    v.text("tiny","Plugin opcional · Live · CPU · TinyLID no idioma automático",t.muted)
+                    pref_check(d,mut v,t,speech_slot(d,"live"),128.0)
+                }
                 else if flavor() == .Windows && !d.setup.gpu.installed {
-                    selector(d,mut v,t,device,"Dispositivo",60.0,["auto","cpu"],["Automático","CPU"])
+                    selector(d,mut v,t,device,"Dispositivo",64.0,["auto","cpu"],["Automático","CPU"])
                 }
-                else if flavor() == .Windows { selector(d,mut v,t,device,"Dispositivo",60.0,["auto","cpu","cuda"],["Automático","CPU","CUDA"]) }
-                else { selector(d,mut v,t,device,"Dispositivo",60.0,["auto","cpu","metal"],["Automático","CPU","Metal"]) }
+                else if flavor() == .Windows { selector(d,mut v,t,device,"Dispositivo",64.0,["auto","cpu","cuda"],["Automático","CPU","CUDA"]) }
+                else { selector(d,mut v,t,device,"Dispositivo",64.0,["auto","cpu","metal"],["Automático","CPU","Metal"]) }
                 if flavor() == .Windows && d.inputs[10] != "tinyasr" && (d.setup.gpu.installed || !d.setup.gpu.name.is_empty() || d.inputs[device] == "cuda") {
                     let gpu = d.setup.gpu
                     v.text_box("gpu",gpu_label(gpu),.Fill,.Hug,t.h)
@@ -78,9 +84,14 @@ fn speech_preferences(d: Desk, mut v: ui.View<Event>, t: Ink) {
                     if d.setup.cuda_pending { v.text("cuda-working","Verificando bibliotecas CUDA…",t.normal) }
                     else if gpu.installed { v.button_styled("check-cuda","Verificar integridade do CUDA",t.btn,.Run("cuda-check")) }
                 }
-                v.button_styled("advanced",if d.speech_more { "⌄  Avançado" } else { "›  Avançado" },t.accent,.MoreSpeech)
+                if !compact {
+                    pref_button(mut v,"advanced",if d.speech_more { "⌄   Avançado" } else { "›   Avançado" },104.0*z,32.0*z,t.accent,.MoreSpeech)
+                    if d.speech_more { pref_table(d,mut v,t,"whisper",162.0) }
+                }
             }
             v.text("tips","Os termos que guiam a transcrição ficam na aba Vocabulário.",t.muted)
+        } else {
+            pref_group(mut v,t,z,"cloud","Nuvem") { mut v => pref_table(d,mut v,t,"whisper",122.0) }
         }
     }
 }

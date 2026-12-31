@@ -1,4 +1,5 @@
 #include "speech.hpp"
+#include "live_preview.hpp"
 #include "tiny_engine.hpp"
 #ifdef __APPLE__
 #include <IOKit/ps/IOPowerSources.h>
@@ -119,10 +120,8 @@ QJsonObject metadata(const QDir& dir) {
     return doc.object();
 }
 
-struct Track {
-    QString name, device;
-    unsigned rate = 48000, channels = 2;
-    double offset = 0;
+struct Track : LiveSource {
+    QString device;
     // Members are destroyed in reverse order. The input callbacks must
     // have completed before the writer thread is drained and joined.
     std::unique_ptr<CaptureWriter> writer;
@@ -336,47 +335,40 @@ public:
 };
 
 
-// One low-priority worker owns both streams and one shared model.
-// No live inference, file reads or locks on the audio callback threads.
-struct Preview {
-    std::mutex mutex;
-    std::condition_variable wake;
-    std::atomic<bool> cancelled{false};
-    QList<LiveLine> lines;
-    QString error;
-    QByteArray language, prompt;
-    std::shared_ptr<SpeechCache> cache;
-    bool vocabFix = true;
-    int threads = 0;
-    std::thread worker;
-
-    void cancel() {
-        cancelled.store(true);
-        wake.notify_one();
-    }
-    ~Preview() {
-        cancel();
-        if (worker.joinable()) worker.join();
-    }
-    void run(const QDir& folder, const QString& model, const Track& mic, const Track& loop);
-};
 }
 
 QList<LiveLine> readLiveLines(const QString& folder,const SpeechOptions& opts) {
     const Vocabulary vocab(opts.vocabFix?opts.hotwords:QString{});
     QList<LiveLine> lines;
     for(const QString& stream:QStringList{"mic","loopback"}) {
+        // Read the replaceable hypothesis first. A concurrent commit wins
+        // over an old snapshot of the same words.
+        QFile hypothesis(QDir(folder).filePath(stream+".live.partial.json"));
+        QJsonObject partial;
+        if (hypothesis.open(QIODevice::ReadOnly) && hypothesis.size()<=1024*1024)
+            partial=QJsonDocument::fromJson(hypothesis.readAll()).object();
+        hypothesis.close();
+        double committed=-1;
+        bool done=false;
         QFile file(QDir(folder).filePath(stream+".live.jsonl"));
         if(!file.open(QIODevice::ReadOnly))continue;
         while(!file.atEnd()){
             const auto raw=file.readLine();
             if(!raw.endsWith('\n'))break; // The recorder may still be writing this line.
             const auto row=QJsonDocument::fromJson(raw).object();
+            if (row["done"].toBool()) { done=true; break; }
             const auto text=row["text"].toString().trimmed();
             const double start=row["start"].toDouble(-1);
             if(text.isEmpty()||start<0||start>1e10)continue;
-            lines.append({stream,start,row["end"].toDouble(start),vocab.fix(text)});
+            const auto end=row["end"].toDouble(start);
+            committed=std::max(committed,end);
+            lines.append({stream,start,end,vocab.fix(text)});
         }
+        const double start=partial["start"].toDouble(-1),end=partial["end"].toDouble(-1);
+        const auto text=partial["text"].toString().trimmed();
+        if (!done && partial["partial"].toBool() && !text.isEmpty() && start>=0 &&
+            end>committed && end>=start && end<1e10)
+            lines.append({stream,start,end,vocab.fix(text),true});
     }
     std::stable_sort(lines.begin(),lines.end(),[](const LiveLine& a,const LiveLine& b){return a.start<b.start;});
     return lines;
@@ -390,7 +382,7 @@ struct Recorder::State {
 #endif
     Track mic, loop;
     // Join before destroying either track, including exceptional exits.
-    std::unique_ptr<Preview> preview;
+    std::unique_ptr<LivePreview> preview;
     void open(Track& t, bool system, const QString& request) {
         t.name = system ? "loopback" : "mic";
 #ifdef __APPLE__
@@ -459,39 +451,34 @@ void Recorder::start(const QString& folder, const QString& mic, const QString& l
 
 void Recorder::startLive(const QString& model, const SpeechOptions& opts) {
     if (!session || session->preview) return;
-    auto& preview = session->preview;
-    preview = std::make_unique<Preview>();
-    // Preview is always local. Do not retain provider credentials.
-    preview->language = opts.language.trimmed().toLower().toUtf8();
-    preview->prompt = opts.hotwords.trimmed().toUtf8();
-    preview->threads = opts.cpuThreads;
-    preview->cache = opts.cache;
-    preview->vocabFix = opts.vocabFix;
+    session->preview = std::make_unique<LivePreview>(session->dir, model, opts, session->mic, session->loop);
+}
+
+LivePreview::LivePreview(const QDir& folder, const QString& model, const SpeechOptions& opts,
+                         LiveSource mic, LiveSource loop)
+    : language(opts.language.trimmed().toLower().toUtf8()), prompt(opts.hotwords.trimmed().toUtf8()),
+      cache(opts.cache), vocabFix(opts.vocabFix), threads(opts.cpuThreads) {
+    // Preview is always local. Never capture provider credentials in the worker.
     try {
-        preview->worker = std::thread([state = session.get(), model, instance = preview.get()] {
-            auto& task = *instance;
+        worker = std::thread([this, folder, model, mic, loop] {
             try {
-                task.run(state->dir, model, state->mic, state->loop);
+                run(folder, model, mic, loop);
             } catch (const std::exception& e) {
-                std::lock_guard lock(task.mutex);
-                task.error = QString::fromUtf8(e.what());
+                std::lock_guard lock(mutex);
+                error = QString::fromUtf8(e.what());
             }
         });
     } catch (const std::exception& e) {
-        preview->error = QString::fromUtf8(e.what());
+        error = QString::fromUtf8(e.what());
     }
 }
 
 QList<LiveLine> Recorder::liveLines() const {
-    if (!session || !session->preview) return {};
-    std::lock_guard lock(session->preview->mutex);
-    return session->preview->lines;
+    return session && session->preview ? session->preview->snapshot() : QList<LiveLine>{};
 }
 
 QString Recorder::liveError() const {
-    if (!session || !session->preview) return {};
-    std::lock_guard lock(session->preview->mutex);
-    return session->preview->error;
+    return session && session->preview ? session->preview->failure() : QString{};
 }
 
 void Recorder::stop() {
@@ -500,11 +487,16 @@ void Recorder::stop() {
     auto current = std::move(session);
     const auto duration = current->elapsed.elapsed() / 1000.;
     const auto ended = QDateTime::currentDateTime().toString(Qt::ISODate);
-    if (current->preview) current->preview->cancel();
     current->mic.input->close();
     current->loop.input->close();
     current->mic.writer->close();
     current->loop.writer->close();
+    if (current->preview) {
+        const bool healthy=current->preview->failure().isEmpty();
+        current->preview->finish();
+        if (healthy && !current->preview->failure().isEmpty())
+            qWarning("Live: %s",qPrintable(current->preview->failure()));
+    }
     auto meta = metadata(current->dir);
     meta["ended_at"] = ended;
     meta["duration_seconds"] = duration;
@@ -682,7 +674,7 @@ template<class Input>
 std::vector<float> readSamples(Input& file, const WaveInfo& wav, uint64_t frames) {
     std::vector<float> result;
     result.reserve(size_t(frames * WHISPER_SAMPLE_RATE / wav.rate));
-    QByteArray buffer(int(wav.rate * wav.channels * 2), Qt::Uninitialized);
+    QByteArray buffer(int(std::min<uint64_t>(frames,wav.rate) * wav.channels * 2), Qt::Uninitialized);
 #ifndef SCRIBA_BLOOD
     unsigned left = wav.rate;
     double sum = 0;
@@ -782,26 +774,50 @@ double decodeTiny(tiny::Model& model, Timeline& timeline, const QString& path,
 // Downstream clients also consume the legacy .live.jsonl files. Reading
 // only complete PCM frames avoids trusting the still-open WAV header.
 struct Tail {
-    const Track& source;
+    const LiveSource& source;
     QFile input, output;
+    const QString hypothesis;
+    QByteArray previous;
     uint64_t cursor = 0;
-    Tail(const QDir& dir, const Track& track)
+    Tail(const QDir& dir, const LiveSource& track)
         : source(track), input(dir.filePath(track.name + ".wav")),
-          output(dir.filePath(track.name + ".live.jsonl")) {
+          output(dir.filePath(track.name + ".live.jsonl")),
+          hypothesis(dir.filePath(track.name + ".live.partial.json")) {
+        if (!source.channels || !source.rate) fail("Formato de áudio inválido para a prévia.");
         if (!input.open(QIODevice::ReadOnly)) fail(input.errorString());
         if (!output.open(QIODevice::WriteOnly | QIODevice::NewOnly)) fail(output.errorString());
+    }
+    ~Tail() { clearPartial(); }
+    void clearPartial() {
+        if (!previous.isEmpty() && (QFile::remove(hypothesis) || !QFile::exists(hypothesis))) previous.clear();
+    }
+    void showPartial(const LiveLine& line) {
+        const auto bytes=QJsonDocument(QJsonObject{
+            {"start",line.start},{"end",line.end},{"text",line.text},{"partial",true},
+            {"speaker",line.stream=="mic"?"Eu":"Participantes"}
+        }).toJson(QJsonDocument::Compact);
+        if (bytes==previous) return;
+        // Windows can refuse to replace a file still held by a live reader.
+        // The hypothesis is disposable. Retry it on the next block without
+        // dropping the session or any append-only commits.
+        QSaveFile pending(hypothesis);
+        if (pending.open(QIODevice::WriteOnly) && pending.write(bytes)==bytes.size() && pending.commit())
+            previous=bytes;
     }
     void writeLine(const QJsonObject& data) {
         auto line = QJsonDocument(data).toJson(QJsonDocument::Compact) + '\n';
         if (output.write(line) != line.size() || !output.flush()) fail(output.errorString());
     }
-    std::vector<float> streamChunk() {
+    std::vector<float> streamChunk(bool finishing) {
         const auto stride=source.channels*2;
         const auto bytes=input.size();
         if (bytes<=44) return {};
         const auto available=uint64_t(bytes-44)/stride;
-        if (available<cursor+source.rate) return {};
-        const auto frames=std::min<uint64_t>((available-cursor)/source.rate,4)*source.rate;
+        // 200 ms at 16/44.1/48 kHz maps to exactly 3200 output samples.
+        // Preserve the resampling phase for unusual rates too.
+        const auto block=source.rate%5==0 ? source.rate/5 : source.rate;
+        if (available<=cursor || (!finishing && available-cursor<block)) return {};
+        const auto frames=std::min<uint64_t>(available-cursor,block);
         if (!input.seek(qint64(cursor*stride+44))) fail(input.errorString());
         WaveInfo format;
         format.rate=source.rate;
@@ -842,7 +858,9 @@ struct Tail {
     }
 };
 
-void Preview::run(const QDir& folder, const QString& model, const Track& mic, const Track& loop) {
+}
+
+void LivePreview::run(const QDir& folder, const QString& model, const LiveSource& mic, const LiveSource& loop) {
     QThread::currentThread()->setPriority(QThread::LowPriority);
     const auto path = resolveModel(model);
     Tail first(folder, mic), second(folder, loop);
@@ -852,29 +870,46 @@ void Preview::run(const QDir& folder, const QString& model, const Track& mic, co
         auto asr=acquireTiny(cache,path,QString::fromUtf8(language),std::min(threads>0?threads:2,limit));
         tiny::Stream channels[]={tiny::Stream(*asr),tiny::Stream(*asr)};
         QList<LiveLine> committed;
-        while (!cancelled.load()) {
-            auto snapshot=committed;
+        for (;;) {
+            const bool finishing=cancelled.load();
+            bool consumed=false;
             for (Tail* tail : {&first,&second}) {
-                if (cancelled.load()) break;
                 auto& stream=channels[tail==&first?0:1];
                 const auto& source=tail->source;
-                auto samples=tail->streamChunk();
-                auto line=[&](const tiny::Phrase& text){
-                    return LiveLine{source.name,source.offset+text.start,source.offset+text.end,vocab.fix(text.text)};
+                const auto samples=tail->streamChunk(finishing);
+                auto publish=[&](const tiny::Phrase& phrase) {
+                    tail->clearPartial();
+                    LiveLine line{source.name,source.offset+phrase.start,source.offset+phrase.end,vocab.fix(phrase.text)};
+                    tail->writeLine({{"start",line.start},{"end",line.end},{"text",line.text}});
+                    committed.append(line);
                 };
-                if (!samples.empty()) stream.push(samples,prompt,[&](const tiny::Phrase& phrase){
-                    auto entry=line(phrase);
-                    tail->writeLine({{"start",entry.start},{"end",entry.end},{"text",entry.text}});
-                    committed.append(entry);
-                    snapshot.append(entry);
-                });
-                if (!stream.partial.text.isEmpty()) snapshot.append(line(stream.partial));
+                if (!samples.empty()) {
+                    stream.push(samples,prompt,publish);
+                    consumed=true;
+                } else if (finishing) {
+                    stream.finish(prompt,publish);
+                }
             }
-            if (committed.size()>40) committed.remove(0,committed.size()-40);
-            std::stable_sort(snapshot.begin(),snapshot.end(),[](const auto& a,const auto& b){return a.start<b.start;});
+            if (consumed || finishing) {
+                std::stable_sort(committed.begin(),committed.end(),[](const auto& a,const auto& b){return a.start<b.start;});
+                if (committed.size()>40) committed.remove(0,committed.size()-40);
+                auto snapshot=committed;
+                for (Tail* tail : {&first,&second}) {
+                    const auto& phrase=channels[tail==&first?0:1].partial;
+                    if (finishing || phrase.text.isEmpty()) { tail->clearPartial(); continue; }
+                    const auto& source=tail->source;
+                    LiveLine line{source.name,source.offset+phrase.start,source.offset+phrase.end,vocab.fix(phrase.text),true};
+                    tail->showPartial(line);
+                    snapshot.append(line);
+                }
+                std::stable_sort(snapshot.begin(),snapshot.end(),[](const auto& a,const auto& b){return a.start<b.start;});
+                std::lock_guard lock(mutex);
+                lines=std::move(snapshot);
+            }
+            if (consumed) continue; // Drain a backlog without sleeping between blocks.
+            if (finishing) break;
             std::unique_lock lock(mutex);
-            lines=std::move(snapshot);
-            wake.wait_for(lock,std::chrono::milliseconds(200),[this]{return cancelled.load();});
+            wake.wait_for(lock,std::chrono::milliseconds(100),[this]{return cancelled.load();});
         }
         first.writeLine({{"done",true}});
         second.writeLine({{"done",true}});
@@ -940,6 +975,7 @@ void Preview::run(const QDir& folder, const QString& model, const Track& mic, co
     second.writeLine({{"done", true}});
 }
 
+namespace {
 QUrl cloudEndpoint(const SpeechOptions& cfg) {
     const auto key = cfg.cloudApiKey.trimmed();
     if (key.isEmpty() || key.contains('\n') || key.contains('\r'))

@@ -1,0 +1,146 @@
+namespace scriba_cli
+
+// API 10 live sessions share immutable weights but never share decoder state
+// between microphone and system output. File decoding remains independent.
+struct TinyLiveApi {
+    create: u64 = 0
+    context: u64 = 0
+    feed: u64 = 0
+    finish: u64 = 0
+    release: u64 = 0
+}
+
+fn tiny_live_api(m: Compact) -> TinyLiveApi needs { Platform } fails { SpeechError } {
+    let api = TinyLiveApi {
+        create: Platform.symbol(m.lib,c"tinyasr_session_new"),
+        context: Platform.symbol(m.lib,c"tinyasr_session_set_context"),
+        feed: Platform.symbol(m.lib,c"tinyasr_session_push"),
+        finish: Platform.symbol(m.lib,c"tinyasr_session_finish"),
+        release: Platform.symbol(m.lib,c"tinyasr_session_free")
+    }
+    if api.create == 0 || api.context == 0 || api.feed == 0 || api.finish == 0 || api.release == 0 { fail .Engine }
+    api
+}
+
+struct TinyLive {
+    handle: u64 = 0
+    pending: Vec<f32> = []
+    skipped: f64 = 0.0
+    partial: str = ""
+    published: str = ""
+    end: f64 = 0.0
+    last: str = ""
+}
+
+fn live_words(event: [u8], key: str, mut t: Turn) fails { SpeechError } {
+    let words = std.json.Cursor.new(event).field(key) catch { _ => fail .Infer }
+    loop {
+        let .Some(word) = words.next_elem() catch { _ => fail .Infer } else { break }
+        let text = word.str_or("text","") catch { _ => fail .Infer }
+        if text.is_empty() { continue }
+        let start = word.f64_or("start",0.0) catch { _ => fail .Infer }
+        let end = word.f64_or("end",start) catch { _ => fail .Infer }
+        if !start.is_finite() || !end.is_finite() { fail .Infer }
+        if t.text.is_empty() { t.start = std.num.max(0.0,start) }
+        else if !(word.bool_or("join",false) catch { _ => false }) { t.text.push(" ") }
+        t.end = std.num.max(t.start+0.01,end)
+        t.text.push(text)
+    }
+}
+
+fn tiny_live_events(data: [u8], mut track: TinyLive, duration: f64, who: str, offset: f64, mut lines: Timeline)
+    fails { SpeechError } {
+    let events = std.json.Cursor.new(data)
+    loop {
+        let .Some(event) = events.next_elem() catch { _ => fail .Infer } else { break }
+        let kind = event.str_or("type","") catch { _ => fail .Infer }
+        if kind != "commit" && kind != "partial" { continue }
+        let raw = event.raw() catch { _ => fail .Infer }
+        let t = Turn { speaker: who.clone(), start: 0.0, end: 0.0, text: "" }
+        if kind == "partial" {
+            live_words(raw,"open",mut t)?
+            live_words(raw,"tail",mut t)?
+        } else {
+            live_words(raw,"words",mut t)?
+        }
+        track.partial = ""
+        t.start += offset+track.skipped
+        t.end = offset+std.num.min(duration,track.skipped+t.end)
+        if t.text.trim().is_empty() || t.end <= t.start { continue }
+        if kind == "partial" {
+            // Only this snapshot is replaceable. It never enters the JSONL log.
+            track.partial = "{\"partial\":true,\"speaker\":${std.json.encode(t.speaker)},\"start\":${std.json.encode(t.start)},\"end\":${std.json.encode(t.end)},\"text\":${std.json.encode(t.text)}}\n"
+        } else {
+            // A real repetition at a later instant must remain audible in the log.
+            if t.text == track.last && t.end <= track.end { continue }
+            track.last = t.text.clone()
+            track.end = t.end
+            lines.turns.push(move t)
+        }
+    }
+}
+
+fn feed_tiny_live(api: TinyLiveApi, m: Compact, s: Speech, mut track: TinyLive, samples: [f32],
+                  duration: f64, who: str, offset: f64, mut lines: Timeline, finish: bool)
+    needs { Tiny, std.Unsafe } fails { SpeechError } {
+    if track.handle == 0 {
+        let lang = m.lang.clone()
+        if m.lid != 0 {
+            // TinyLID sees a bounded initial window. Replay it to the recognizer
+            // so language detection never consumes the beginning of the speech.
+            for x in samples { track.pending.push(x) }
+            if track.pending.is_empty() || (!finish && track.pending.len() < 48000) { return }
+            let code = Vec.filled<u8>(32,0)
+            let result = Tiny.detect(m.detect,m.lid,track.pending,track.pending.len(),c"pt,es,it,en",mut code,32,0)
+            if result < 0 { fail .Infer }
+            let n: u64 = 0
+            while n < 32 && code[n] != 0 { n += 1 }
+            if n == 0 {
+                track.skipped += track.pending.len().to_f64()/16000.0
+                track.pending = []
+                return
+            }
+            lang = std.text.from_utf8_slice(code[0..n]) catch { _ => fail .Infer }
+        } else if samples.len == 0 { return }
+        let error = Vec.filled<u8>(512,0)
+        track.handle = Tiny.session(api.create,m.model,terminated(lang),0,1,0,mut error,512)
+        if track.handle == 0 { fail .Infer }
+        if !s.prompt.is_empty() { Tiny.prompt(api.context,track.handle,terminated(s.prompt),0,0,0.0) }
+    }
+    let ptr: u64 = 0
+    if !track.pending.is_empty() {
+        ptr = Tiny.feed(api.feed,track.handle,track.pending,track.pending.len())
+        track.pending = []
+    } else if samples.len > 0 {
+        ptr = Tiny.feed(api.feed,track.handle,samples,samples.len)
+    }
+    if ptr != 0 { tiny_live_events(cstring(ptr)?,mut track,duration,who,offset,mut lines)? }
+    else if !finish || samples.len > 0 { fail .Infer }
+    if finish {
+        let final = Tiny.next(api.finish,track.handle)
+        if final == 0 { fail .Infer }
+        tiny_live_events(cstring(final)?,mut track,duration,who,offset,mut lines)?
+        track.partial = ""
+    }
+}
+
+test "TinyASR provisional text replaces earlier text, commit deduplicates by time" {
+    let t = TinyLive { skipped: 2.0 }
+    let lines = Timeline {}
+    let provisional = std.bytes.of_str("[{\"type\":\"partial\",\"open\":[{\"text\":\"Bom\",\"start\":0.1,\"end\":0.4}],\"tail\":[{\"text\":\"dia\",\"start\":0.5,\"end\":0.8},{\"text\":\"!\",\"join\":true,\"start\":0.8,\"end\":0.8}]}]")
+    tiny_live_events(provisional,mut t,4.0,"Eu",1.0,mut lines) catch { _ => { assert false
+        return
+    } }
+    assert t.partial.contains("Bom dia!") && lines.turns.is_empty()
+    let result = std.bytes.of_str("[{\"type\":\"commit\",\"words\":[{\"text\":\"Olá\",\"start\":0.1,\"end\":0.8}]}]")
+    for _ in 0..2u64 {
+        tiny_live_events(result,mut t,4.0,"Eu",1.0,mut lines) catch { _ => { assert false
+            return
+        } }
+    }
+    assert t.partial.is_empty() && lines.turns.len() == 1 && lines.turns[0].start == 3.1
+    tiny_live_events(result,mut t,4.0,"Eu",3.0,mut lines) catch { _ => { assert false
+        return
+    } }
+    assert lines.turns.len() == 2 && lines.turns[1].start == 5.1
+}

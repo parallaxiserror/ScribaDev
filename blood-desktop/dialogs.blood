@@ -20,8 +20,8 @@ fn amount(bytes: u64) -> str {
     "${n/100},${two(n%100)} MiB"
 }
 
-fn download_details(mut v: ui.View<Event>, t: Ink) {
-    v.text("title","Baixar TinyASR",t.title)
+fn download_details(z: f32, mut v: ui.View<Event>, t: Ink) {
+    v.text("title","Baixar TinyASR",t.deal)
     v.text_box("info","Transcrição local em CPU · Português, espanhol, italiano e inglês",.Fill,.Hug,t.normal)
     let files = tiny_assets()
     let total: u64 = 0
@@ -32,7 +32,7 @@ fn download_details(mut v: ui.View<Event>, t: Ink) {
         total += bytes
         installed += files[i].size
         if i < names.len() {
-            v.row_ix(i,ui.Box { gap: 4.0 }) { mut v =>
+            v.row_ix(i,ui.Box { gap: 4.0*z }) { mut v =>
                 v.text("item",names[i],t.normal)
                 v.space()
                 v.text("size",amount(bytes),t.normal)
@@ -40,40 +40,69 @@ fn download_details(mut v: ui.View<Event>, t: Ink) {
         }
     }
     v.text("disk","Espaço em disco após instalar · ${amount(installed)}",t.normal)
-    v.text_box("hash","Os arquivos serão verificados por SHA-256. A diarização usa um componente separado.",.Fill,.Hug,t.muted)
+    v.text_box("hash","A diarização usa um componente separado.",.Fill,.Hug,t.normal)
+    v.text_box("safe","O modelo atual será mantido até a conclusão e verificação SHA-256.",.Fill,.Hug,t.normal)
     v.space()
-    v.row("actions",ui.Box { gap: 6.0 }) { mut v =>
-        v.button_styled("close","Cancelar",t.btn,.Dialog(""))
+    v.row("actions",ui.Box { gap: 6.0*z }) { mut v =>
+        v.button_box("close","Cancelar",.Fixed(80.0*z),.Fixed(32.0*z),t.btn,.Dialog(""))
         v.space()
-        v.button_styled("ok","Baixar ${amount(total)}",t.primary,.Run("install"))
+        v.button_box("ok","Baixar ${amount(total)}",.Fixed(126.0*z),.Fixed(30.0*z),t.primary,.Run("install"))
     }
 }
 
 fn pending_list(d: Desk, mut v: ui.View<Event>, t: Ink) {
-    v.row("heading",ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+    let z = d.zoom.to_f32()
+    v.row("heading",ui.Box { align: .Center, gap: 8.0*z }) { mut v =>
         v.text("name","Pendências",t.title)
         v.text("count","${d.board.tasks.len()} item(ns)",t.muted)
         v.space()
-        v.button_styled("close","Fechar",t.btn,.Dialog(""))
+        v.button_styled("close","Fechar",t.micro,.Dialog(""))
+        v.button_box("old","Arquivar antigas",.Fixed(120.0*z),.Fixed(32.0*z),t.btn,.ArchiveTasks(false))
     }
     let groups = ["Ativas","Bloqueantes","Resolvidas","Dispensadas","Arquivadas"]
-    v.row("groups",ui.Box { gap: 4.0 }) { mut v =>
+    v.row("groups",ui.Box { gap: 4.0*z }) { mut v =>
         for i in 0..groups.len() {
-            v.button_styled(groups[i],groups[i],if d.task_group == i { t.selected } else { t.tab },.FilterTasks(i))
+            v.button_box(groups[i],groups[i],.Fixed([58.0f32,91.0,81.0,91.0,85.0][i]*z),.Fixed(26.0*z),if d.task_group == i { t.primary } else { t.inset },.FilterTasks(i))
         }
     }
-    v.field("query","Buscar nos itens ou por cliente…",d.task_search,ui.FieldSpec { style: t.field }) { move s => Event.SearchTasks(move s) }
-    v.scroll("list",ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+    if !d.task_feedback.is_empty() {
+        v.text_box("feedback",d.task_feedback,.Fill,.Hug,t.caption)
+        if !d.archive_preview.is_empty() {
+            v.row("confirm",ui.Box { gap: 6.0*z }) { mut v =>
+                v.button_styled("yes","Confirmar arquivamento",t.primary,.ArchiveTasks(true))
+                v.button_styled("no","Cancelar",t.btn,.ArchiveTasks(false))
+            }
+            return
+        }
+    }
+    v.row("filters",ui.Box { gap: 8.0*z, align: .Center }) { mut v =>
+        v.text("client","Cliente:",t.normal)
+        v.button_box("client-list",if d.task_client.is_empty() { "Todos os clientes   ▾" } else { d.task_client.clone() },.Fixed(137.0*z),.Fixed(34.0*z),t.inset,.Dropdown(905))
+        v.text("order","Ordenar:",t.normal)
+        v.button_box("sort",if d.task_sort { "Rótulo   ▾" } else { "Data (recente)   ▾" },.Fixed(120.0*z),.Fixed(34.0*z),t.inset,.TaskSort)
+        v.field("query","Buscar nos itens...",d.task_search,ui.FieldSpec { style: t.field, h: .Fixed(34.0*z) }) { move s => Event.SearchTasks(move s) }
+    }
+    if d.dropdown == 905 {
+        v.scroll("clients",ui.Box { h: .Fixed(132.0*z), gap: 4.0*z, style: t.box }) { mut v =>
+            v.button_styled("all","Todos os clientes",t.btn,.TaskClient(""))
+            for i in 0..d.board.customers.len() {
+                v.button_styled("c-$i",d.board.customers[i],t.btn,.TaskClient(d.board.customers[i].clone()))
+            }
+        }
+    }
+    v.scroll("list",ui.Box { h: .Fill, gap: 8.0*z }) { mut v =>
         let q = std.text.lower(d.task_search.trim())
         let empty = true
         for i in 0..d.board.tasks.len() {
             let item = d.board.tasks[i]
-            if !q.is_empty() && !std.text.lower(item.detail).contains(q) && !std.text.lower(item.client).contains(q) { continue }
+            if !d.task_client.is_empty() && d.task_client != item.client { continue }
+            if !q.is_empty() && !std.text.lower(item.label).contains(q) && !std.text.lower(item.detail).contains(q) && !std.text.lower(item.client).contains(q) { continue }
             empty = false
-            v.col_ix(i,ui.Box { style: t.band, gap: 4.0 }) { mut v =>
+            v.col_ix(i,ui.Box { style: t.band, gap: 4.0*z }) { mut v =>
                 if !item.client.is_empty() { v.text("client",item.client,t.muted) }
+                if !item.label.is_empty() { v.text("priority",item.label,t.h) }
                 v.text_box("detail",item.detail,.Fill,.Hug,t.normal)
-                v.row("actions",ui.Box { gap: 6.0 }) { mut v =>
+                v.row("actions",ui.Box { gap: 6.0*z }) { mut v =>
                     if d.task_group < 2 {
                         v.button_styled("done","Resolver",t.btn,.Complete(i))
                         v.button_styled("hide","Dispensar",t.btn,.SetTask(i,"dismissed"))
@@ -88,16 +117,101 @@ fn pending_list(d: Desk, mut v: ui.View<Event>, t: Ink) {
     }
 }
 
+struct News {
+    version: str = "Versão @app_version@ · Desktop Blood"
+    versions: str = "Destaques desta versão e da anterior"
+    model: str = "TinyASR Live"
+    description: str = "Acompanhe a fala em tempo real com o plugin opcional TinyASR."
+    notes: str = "Pesquise suas notas e faça perguntas sobre a transcrição completa."
+    audio: str = "Use a janela flutuante para gravar e capturar a tela."
+    improvement: str = "A busca é atualizada ao salvar uma nota."
+    correction: str = "A prévia agora conclui a última frase quando a gravação termina."
+}
+
+fn news_example() -> News {
+    News {
+        version: "Versão 1.4.28 · 2026-07-01",
+        versions: "2 versões desde a sua última atualização · agora na 1.4.28",
+        model: "Novo modelo", description: "Transcrição em português.",
+        notes: "Pesquise durante a reunião.", audio: "Ajuste da captura.",
+        improvement: "Mais agilidade na busca.", correction: "Exportação de notas."
+    }
+}
+
+fn news_view(d: Desk,mut v: ui.View<Event>,t: Ink) {
+    let z = d.zoom.to_f32()
+    let n = d.news
+    let multiple = d.dialog == "news-multiple"
+    let values = Map.new<str,str>()
+    for line in scriba.theme_text(d.theme,d.system_dark,d.zoom).lines() {
+        let .Some(p) = std.text.find_sub_in(line,0,line.len(),"=") else { continue }
+        values.insert(line[0..p].clone(),line[p+1..line.len()].clone())
+    }
+    let accent = hue(values,"accent")
+    let wrapper = v.style(ui.Style { pad: ui.Insets.xy(13.0*z,7.0*z) })
+    let title = v.style(ui.Style { font: ui.Font.sized(23.0*z,ui.FACE_BOLD), color: .Some(hue(values,"text")) })
+    let star = v.style(ui.Style { font: ui.Font.sized(25.0*z,0), color: .Some(accent) })
+    let card = v.style(ui.Style { bg: .Some(hue(values,"surface")), radius: 10.0*z,
+        border: .Some(accent), border_w: z, pad: ui.Insets.xy(16.0*z,13.0*z) })
+    let link = v.style(ui.Style { bg: .Some(hue(values,"bg")), color: .Some(accent), font: ui.Font.sized(12.0*z,0), hover_bg: .Some(hue(values,"surface")) })
+    let content = v.style(ui.Style { pad: ui.Insets.xy(3.0*z,0.0) })
+    v.col("news",ui.Box { h: .Fill, style: wrapper, gap: 12.0*z }) { mut v =>
+        v.row("heading",ui.Box { gap: 8.0*z, h: .Fixed(55.0*z), align: .Center }) { mut v =>
+            v.text_box("sparkle","✧",.Fixed(34.0*z),.Hug,star)
+            v.col("head",ui.Box { gap: 2.0*z, w: .Fill }) { mut v =>
+                v.text("title","O que há de novo",title)
+                v.text("version",if multiple { n.versions.clone() } else { n.version.clone() },t.caption)
+            }
+        }
+        v.scroll("changes",ui.Box { h: .Fill, gap: 12.0*z }) { mut v =>
+            v.col("model",ui.Box { gap: 7.0*z, style: card }) { mut v =>
+                v.text("title",n.model,t.section)
+                v.text_box("description",n.description,.Fill,.Hug,t.normal)
+                v.row("actions",ui.Box { gap: 10.0*z, align: .Center }) { mut v =>
+                    if !multiple { v.button_box("try","Experimentar",.Fixed(104.0*z),.Fixed(32.0*z),t.btn,.Go(.Settings)) }
+                    v.on_click(.Go(.Settings))
+                    v.text("settings","Configurações",t.caption)
+                }
+            }
+            v.col("notes",ui.Box { gap: 7.0*z, style: card }) { mut v =>
+                v.on_click(.Go(.Notes))
+                v.text("title","Notas",t.section)
+                v.text_box("description",n.notes,.Fill,.Hug,t.normal)
+                v.text("home","Janela principal",t.caption)
+            }
+            if multiple {
+                v.col("audio",ui.Box { gap: 7.0*z, style: card }) { mut v =>
+                    v.text("title","Áudio",t.section)
+                    v.text_box("description",n.audio,.Fill,.Hug,t.normal)
+                }
+            }
+            v.col("extras",ui.Box { gap: 13.0*z, style: content }) { mut v =>
+                v.text("better","Melhorias",t.h)
+                v.text_box("improvement","•   ${n.improvement}",.Fill,.Hug,t.normal)
+                v.text("fixes","Correções",t.h)
+                v.text_box("correction","•   ${n.correction}",.Fill,.Hug,t.normal)
+            }
+        }
+        v.row("actions",ui.Box { gap: 8.0*z, h: .Fixed(30.0*z), align: .Center }) { mut v =>
+            v.button_box("release","Todas as mudanças no GitHub",.Hug,.Fill,link,.Run("releases"))
+            v.space()
+            v.button_box("history",if multiple { "Versão atual" } else { "Versões anteriores" },.Hug,.Fill,link,.Dialog(if multiple { "news" } else { "news-multiple" }))
+            v.button_box("done","Entendi",.Fixed(74.0*z),.Fill,t.primary,.Dialog(""))
+        }
+    }
+}
+
 fn dialog_view(d: Desk, mut v: ui.View<Event>, t: Ink) {
-    v.col("dialog",ui.Box { style: t.root, h: .Fill, gap: if d.dialog == "crash" { 6.0 } else { 10.0 } }) { mut v =>
+    let z = d.zoom.to_f32()
+    v.col("dialog",ui.Box { style: t.root, h: .Fill, gap: if d.dialog == "tinyasr-download" { 13.5*z } else if d.dialog.starts_with("news") { 12.0*z } else { 6.0*z } }) { mut v =>
         v.key(.Escape,ui.Mods {},.Dialog(""))
         if d.dialog == "recover" {
             v.text("title","Recuperar gravação",t.title)
             v.text_box("info","A recuperação cria uma cópia do áudio e preserva a pasta original. Escolha somente gravações já interrompidas.",.Fill,.Hug,t.muted)
-            v.scroll("candidates",ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+            v.scroll("candidates",ui.Box { h: .Fill, gap: 8.0*z }) { mut v =>
                 if d.damaged.is_empty() { v.text("none","Nenhuma gravação interrompida encontrada.",t.normal) }
                 for i in 0..d.damaged.len() {
-                    v.col_ix(i,ui.Box { style: t.band, gap: 5.0 }) { mut v =>
+                    v.col_ix(i,ui.Box { style: t.band, gap: 5.0*z }) { mut v =>
                         v.text_box("path",d.damaged[i],.Fill,.Hug,t.normal)
                         v.button_styled("copy","Recuperar áudio",t.btn,.Restore(i))
                     }
@@ -105,37 +219,38 @@ fn dialog_view(d: Desk, mut v: ui.View<Event>, t: Ink) {
             }
             v.button_styled("back","Voltar",t.btn,.Dialog(""))
         } else if d.dialog == "pending" { pending_list(d,mut v,t) }
-        else if d.dialog == "tinyasr-download" { download_details(mut v,t) }
+        else if d.dialog == "tinyasr-download" { download_details(z,mut v,t) }
         else if d.dialog == "ask" {
             v.text("label","Reunião encerrada",t.muted)
-            v.text_box("title","Quantas pessoas, além de você, participaram?",.Fill,.Hug,t.h)
-            v.text_box("hint","Conte só as outras vozes. Isso ajuda a separar os participantes na transcrição.",.Fill,.Hug,t.muted)
-            v.row("count",ui.Box { style: t.band, align: .Center }) { mut v =>
-                v.button_styled("less","−",t.btn,.Count(-1))
+            v.text_box("title","Quantas pessoas, além de você, participaram?",.Fill,.Hug,t.subheading)
+            v.text_box("hint","Conte só as outras vozes (não conte você). Isso ajuda a separar os participantes na transcrição.",.Fill,.Hug,t.muted)
+            v.row("count",ui.Box { style: t.field, h: .Fixed(56.0*z), align: .Center }) { mut v =>
+                v.button_styled("less","−",t.inset,.Count(-1))
                 v.space()
                 v.text("value","${d.speakers}",t.title)
                 v.space()
-                v.button_styled("more","+",t.btn,.Count(1))
+                v.button_styled("more","+",t.inset,.Count(1))
             }
-            v.row("buttons",ui.Box { gap: 6.0 }) { mut v =>
-                v.button_styled("ok","Confirmar ${d.speakers}",t.primary,.Dialog(""))
-                v.button_styled("auto","Não sei / automático",t.btn,.AutomaticCount)
+            v.row("buttons",ui.Box { gap: 6.0*z }) { mut v =>
+                v.button_box("ok",if d.speakers > 0 { "Confirmar ${d.speakers}" } else { "Confirmar" },.Fixed(if d.speakers > 0 { 98.0*z } else { 88.0*z }),.Fixed(30.0*z),t.primary,if d.speakers > 0 { .Dialog("") } else { .Count(0) })
+                v.button_box("auto","Não sei / automático",.Fixed(144.0*z),.Fixed(32.0*z),t.btn,.AutomaticCount)
             }
+            if d.speakers == 0 { v.text("invalid","0 não vale — use \"Não sei / automático\".",t.muted) }
         } else if d.dialog == "crash" {
             v.text_box("title","O ScribaDev encontrou um erro inesperado",.Fill,.Hug,t.crash_title)
-            v.text_box("hint","O app continua rodando. Se isso atrapalhou uma gravação, exporte o diagnóstico e me avise — o detalhe técnico está abaixo.",.Fill,.Hug,t.normal)
+            v.text_box("hint","O app continua rodando. Se isso atrapalhou uma gravação, exporte o diagnóstico e me avise — o detalhe técnico está abaixo.",.Fill,.Fixed(32.0*z),t.normal)
             v.scroll("detail",ui.Box { h: .Fill, style: t.console }) { mut v =>
                 v.text_box("failure",d.fault,.Fill,.Hug,t.normal)
                 if !d.fault_status.is_empty() { v.text_box("status",d.fault_status,.Fill,.Hug,t.h) }
             }
             let narrow = v.width() < 570.0*d.zoom.to_f32()
             if narrow {
-                v.row("local",ui.Box { gap: 6.0 }) { mut v =>
+                v.row("local",ui.Box { gap: 6.0*z }) { mut v =>
                     v.button_styled("copy","Copiar erro",t.btn,.CopyFault)
                     v.button_styled("log","Abrir log",t.btn,.Go(.Log))
                 }
             }
-            v.row("actions",ui.Box { gap: 6.0 }) { mut v =>
+            v.row("actions",ui.Box { gap: 6.0*z }) { mut v =>
                 v.space()
                 if !narrow {
                     v.button_styled("copy","Copiar erro",t.btn,.CopyFault)
@@ -146,18 +261,7 @@ fn dialog_view(d: Desk, mut v: ui.View<Event>, t: Ink) {
                 v.button_styled("ok","Fechar",t.btn,.Dialog(""))
             }
         } else {
-            v.text("title","Novidades do ScribaDev",t.title)
-            v.scroll("notes",ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
-                v.text("version","Desktop Blood",t.h)
-                v.text_box("changes","• Painel flutuante com controles de gravação e captura de tela.\n\n• Prévia local da transcrição durante a gravação.\n\n• Busca atualizada ao salvar a nota.\n\n• Perguntas sobre a ata ou sobre a transcrição completa.",.Fill,.Hug,t.normal)
-                v.button_styled("notes","Abrir notas",t.btn,.Go(.Notes))
-                if d.dialog == "news-multiple" {
-                    v.text("previous","ScribaDev 1.5",t.h)
-                    v.text_box("models","TinyASR e TinyLID opcionais, com download sob demanda e verificação de integridade.",.Fill,.Hug,t.normal)
-                    v.button_styled("hide","Mostrar apenas as novidades recentes",t.btn,.Dialog("news"))
-                } else { v.button_styled("all","Ver versões anteriores",t.btn,.Dialog("news-multiple")) }
-            }
-            v.button_styled("done","Entendi",t.primary,.Dialog(""))
+            news_view(d,mut v,t)
         }
     }
 }

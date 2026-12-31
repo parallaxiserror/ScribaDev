@@ -1,6 +1,30 @@
 namespace scriba_cli
 
+struct NoteFilters {
+    values: Vec<str> = ["","","",""]
+    visible: bool = false
+}
+
+fn notes_query(filters: NoteFilters, term: str) -> Option<Search> {
+    let f = filters.values
+    parse_search(["search","--client=${f[0].trim()}","--participant=${f[1].trim()}","--since=${f[2].trim()}","--until=${f[3].trim()}","--",term.clone()])
+}
+
+test "notes filters are bound as parameters with an inclusive final day" {
+    let f = NoteFilters { values: ["ACME","O'Neill","2026-07-01","2026-07-31"] }
+    let .Some(q) = notes_query(f,"-or") else { assert false
+        return
+    }
+    let sql = query_for(q)
+    assert !sql.sql.contains("O'Neill")
+    assert sql.args.contains("%O'Neill%")
+    assert sql.args.contains("2026-07-31T23:59:59")
+    assert q.terms == "\"-or\""
+}
+
 struct Preview {
+    people: bool = false
+    cursor: u64 = 0
     title: str = ""
     client: str = ""
     search: str = ""
@@ -42,15 +66,27 @@ fn save_title(d: Desk) needs { Sql, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys
 
 fn note_browser(d: Desk, mut v: ui.View<Event>, t: Ink) {
     let p = d.preview
+    let z = d.zoom.to_f32()
     let wide = v.width() >= 762.0*d.zoom.to_f32()
-    v.row("columns",ui.Box { h: .Fill, gap: 14.0 }) { mut v =>
-        v.col("left",ui.Box { w: if wide { .Fixed(242.0) } else { .Fill }, h: .Fill, gap: 6.0 }) { mut v =>
+    v.row("columns",ui.Box { h: .Fill, gap: 16.0*z }) { mut v =>
+        v.col("left",ui.Box { w: if wide { .Fixed(240.0*z) } else { .Fill }, h: .Fill, gap: 6.0*z }) { mut v =>
             v.text("title","Reuniões",t.h)
-            field_input(d,mut v,t,0,"filtrar notas (assunto, participante...)")
-            if wide && !d.board.rows.is_empty() {
-                v.button_styled("open","Abrir reunião",t.gear,.Open(p.selected))
+            v.field("edit-0","filtrar notas (assunto, participante...)",d.inputs[0],ui.FieldSpec { style: t.field, h: .Fixed(34.0*z) }) { move s => Event.Edit(0,move s) }
+            v.row("filter-bar",ui.Box { h: .Fixed(33.0*z), align: .Center }) { mut v =>
+                v.text("filters",if d.filters.visible { "⌄   Filtros" } else { "  ›   Filtros" },t.accent)
+                v.on_click(.NoteFilter(4,""))
+                if d.filters.visible {
+                    v.space()
+                    v.button_styled("clear","Limpar",t.micro,.NoteFilter(5,""))
+                }
             }
-            v.scroll("list",ui.Box { h: .Fill, style: t.field, gap: 4.0 }) { mut v =>
+            if d.filters.visible {
+                let prompts = ["Cliente","Participante","De (AAAA-MM-DD)","Até (AAAA-MM-DD)"]
+                for j in 0..4u64 {
+                    v.field("filter-$j",prompts[j],d.filters.values[j],ui.FieldSpec { style: t.field,h: .Fixed(30.0*z) }) { move s => Event.NoteFilter(j,move s) }
+                }
+            }
+            v.scroll("list",ui.Box { h: .Fill, style: t.inset, gap: 2.0*z }) { mut v =>
                 if d.board.rows.is_empty() { v.text("empty","Nenhuma reunião encontrada.",t.muted) }
                 let last = ""
                 for i in 0..d.board.rows.len() {
@@ -61,41 +97,74 @@ fn note_browser(d: Desk, mut v: ui.View<Event>, t: Ink) {
                         v.text("date-$i","⌄   $last",t.normal)
                     }
                     let clock = if stamp.len() == 2 { stamp[1].clone() } else { "" }
-                    v.row_ix(i,ui.Box { style: if p.selected == i && wide { t.stripe } else { t.band } }) { mut v =>
+                    v.row_ix(i,ui.Box { h: .Fixed(22.0*z), align: .Center, style: if p.selected == i && wide { t.stripe } else { t.band } }) { mut v =>
                         if wide { v.on_click(.Preview(i)) } else { v.on_click(.Open(i)) }
                         v.text_box("title","$clock  ${m.title}",.Fill,.Hug,t.normal)
                     }
                 }
             }
-            v.row("actions",ui.Box { gap: 6.0 }) { mut v =>
-                v.button_styled("home","Voltar",t.btn,.Go(.Home))
-                v.button_styled("index","Reindexar",t.btn,.Run("reindex"))
+            v.row("actions",ui.Box { gap: 6.0*z, h: .Fixed(30.0*z) }) { mut v =>
+                v.button_styled("home","Voltar",t.micro,.Go(.Home))
+                v.button_styled("index","↻  Reindexar",t.micro,.Run("reindex"))
             }
         }
         if wide && p.selected < d.board.rows.len() {
-            v.col("right",ui.Box { h: .Fill, w: .Fill, gap: 8.0 }) { mut v =>
-                v.row("meta",ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                    v.field("title","Título",p.title,ui.FieldSpec { style: t.field }) { move s => Event.NoteField(0,move s) }
+            v.col("right",ui.Box { h: .Fill, w: .Fill, gap: 6.0*z }) { mut v =>
+                v.row("meta",ui.Box { gap: 6.0*z, align: .Center }) { mut v =>
+                    v.field("title","Título",p.title,ui.FieldSpec { style: t.field, h: .Fixed(34.0*z) }) { move s => Event.NoteField(0,move s) }
                     v.text("label","Cliente:",t.muted)
-                    v.field("client","Cliente",p.client,ui.FieldSpec { style: t.field, w: .Fixed(135.0) }) { move s => Event.NoteField(1,move s) }
-                    v.button_styled("save","Salvar",t.btn,.SaveTitle)
+                    v.field("client","Cliente",p.client,ui.FieldSpec { style: t.field, w: .Fixed(140.0*z), h: .Fixed(34.0*z) }) { move s => Event.NoteField(1,move s) }
+                    v.button_box("save","Salvar",.Fixed(66.0*z),.Fixed(32.0*z),t.btn,.SaveTitle)
                 }
-                v.row("actions",ui.Box { gap: 6.0 }) { mut v =>
-                    v.button_styled("ask","Perguntar à reunião",t.primary,.Ask(p.selected))
-                    v.button_styled("note","Abrir nota",t.btn,.Open(p.selected))
+                v.row("actions",ui.Box { gap: 6.0*z, align: .Center }) { mut v =>
+                    v.button_box("ask","Perguntar à reunião",.Fixed(162.0*z),.Fixed(30.0*z),t.primary,.Ask(p.selected))
+                    v.button_styled("copy","Copiar",t.micro,.CopyNote)
+                    v.button_styled("note","Abrir nota",t.micro,.Open(p.selected))
                 }
-                v.text("people","›   Presentes (${d.board.rows[p.selected].people}) — quem é cada voz, segundo a IA",t.accent)
-                v.field("search","buscar nesta nota...",p.search,ui.FieldSpec { style: t.field }) { move s => Event.NoteField(2,move s) }
-                v.scroll("note",ui.Box { h: .Fill, gap: 7.0, style: t.field }) { mut v =>
+                v.row("people",ui.Box { h: .Fixed(34.0*z), align: .Center }) { mut v =>
+                    v.text("people"," ›   Presentes (${d.board.rows[p.selected].people}) — quem é cada voz, segundo a IA",t.accent)
+                    v.on_click(.NoteField(3,""))
+                }
+                if p.people {
+                    let inside = false
+                    for line in d.content.lines() {
+                        if line.starts_with("## ") { inside = line.contains("Participantes") || line.contains("Presentes")
+                            continue
+                        }
+                        if inside && !line.trim().is_empty() { v.text_box("person-$line",note_inline(line),.Fill,.Hug,t.normal) }
+                    }
+                }
+                v.row("find",ui.Box { gap: 6.0*z, align: .Center }) { mut v =>
+                    v.field("search","buscar nesta nota...",p.search,ui.FieldSpec { style: t.field, h: .Fixed(34.0*z) }) { move s => Event.NoteField(2,move s) }
+                    v.on_key(.Enter,ui.Mods {},.NoteField(4,""))
+                    v.button_box("previous","⌃",.Fixed(35.0*z),.Fixed(32.0*z),t.gear,.NoteField(5,""))
+                    v.button_box("next","⌄",.Fixed(35.0*z),.Fixed(32.0*z),t.gear,.NoteField(4,""))
+                    v.button_box("clear","×",.Fixed(35.0*z),.Fixed(32.0*z),t.gear,.NoteField(2,""))
+                }
+                v.scroll("note",ui.Box { h: .Fill, gap: 6.0*z, style: t.input_area }) { mut v =>
                     let lines = d.content.lines()
                     let term = std.text.lower(p.search)
                     let fence = ""
+                    let hits: Vec<u64> = []
                     for i in 0..lines.len() {
                         let block = note_block(mut fence,lines[i])
                         if block.text.is_empty() || (!term.is_empty() && !std.text.lower(block.text).contains(term)) { continue }
-                        note_render(mut v,t,i,block)
+                        if term.is_empty() { note_render(mut v,t,i,block) } else { hits.push(i) }
                     }
-                    v.button_styled("transcript","Mostrar transcrição completa",t.gear,.ReadTranscript(p.selected))
+                    if !term.is_empty() {
+                        if hits.is_empty() { v.text("empty","Nenhum resultado.",t.muted) }
+                        else {
+                            let at = p.cursor%hits.len()
+                            v.text("count","${at+1} de ${hits.len()}",t.accent)
+                            for j in 0..hits.len() {
+                                let i = hits[(at+j)%hits.len()]
+                                v.text_box("match-$i",note_inline(lines[i]),.Fill,.Hug,if j == 0 { t.h } else { t.normal })
+                            }
+                        }
+                    }
+                    v.spacer_styled("separator",.Fill,.Fixed(1.0*z),t.border)
+                    v.text("transcript","Mostrar transcrição completa",t.accent)
+                    v.on_click(.ReadTranscript(p.selected))
                 }
             }
         }

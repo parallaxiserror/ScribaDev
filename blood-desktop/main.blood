@@ -13,19 +13,45 @@ pub fn main() -> u8 {
             return 0
         }
         if cmd == "--check-navigation" {
-            let d = initial(.Home) catch { _ => return 1 }
-            if d.board.total != 2 { return 1 }
-            handle(mut d,.Dialog("pending")) catch { _ => return 1 }
-            if d.dialog != "pending" || !d.board.rows.is_empty() { return 1 }
-            handle(mut d,.Dialog("")) catch { _ => return 1 }
-            if d.board.rows.len() != 2 { return 1 }
-            handle(mut d,.Go(.Notes)) catch { _ => return 1 }
-            handle(mut d,.Edit(0,"Aju")) catch { _ => return 1 }
-            handle(mut d,.Edit(0,"Ajustado")) catch { _ => return 1 }
-            handle(mut d,.SearchNotes(1)) catch { _ => return 1 }
-            if d.board.rows.len() != 2 { return 1 }
-            handle(mut d,.SearchNotes(2)) catch { _ => return 1 }
-            if d.board.rows.len() != 1 || d.preview.title != "Original" { return 1 }
+            let d = initial(.Home) catch { _ => return 10 }
+            if d.board.total != 2 || d.board.tasks.len() != 1 || !d.board.tasks[0].detail.contains("retorno") { return 11 }
+            handle(mut d,.Dialog("pending")) catch { _ => return 12 }
+            if d.dialog != "pending" || !d.board.rows.is_empty() { return 13 }
+            handle(mut d,.FilterTasks(1)) catch { _ => return 14 }
+            if d.board.tasks.len() != 1 || !d.board.tasks[0].detail.contains("boleto") { return 15 }
+            handle(mut d,.TaskSort) catch { _ => return 16 }
+            if !d.task_sort || d.board.tasks.len() != 1 { return 17 }
+            handle(mut d,.ArchiveTasks(false)) catch { _ => return 18 }
+            if d.archive_preview.len() != 1 {
+                std.os.write_stderr("Archive preview: ${d.task_days} days, ${d.archive_preview.len()} items. ${d.task_feedback}\n")
+                return 19
+            }
+            handle(mut d,.ArchiveTasks(false)) catch { _ => return 20 }
+            if !d.archive_preview.is_empty() || d.board.tasks.len() != 1 { return 21 }
+            handle(mut d,.Dialog("")) catch { _ => return 22 }
+            if d.board.rows.len() != 2 { return 23 }
+            handle(mut d,.Go(.Notes)) catch { _ => return 24 }
+            handle(mut d,.Edit(0,"Aju")) catch { _ => return 25 }
+            handle(mut d,.Edit(0,"Ajustado")) catch { _ => return 26 }
+            handle(mut d,.SearchNotes(1)) catch { _ => return 27 }
+            if d.board.rows.len() != 2 { return 28 }
+            handle(mut d,.SearchNotes(2)) catch { _ => return 29 }
+            if d.board.rows.len() != 1 || d.preview.title != "Original" { return 30 }
+            handle(mut d,.Edit(0,"")) catch { _ => return 31 }
+            handle(mut d,.NoteFilter(1,"Ana")) catch { _ => return 32 }
+            handle(mut d,.SearchNotes(4)) catch { _ => return 33 }
+            if d.board.rows.len() != 1 { return 34 }
+            handle(mut d,.NoteFilter(2,"2026-01-01")) catch { _ => return 35 }
+            handle(mut d,.SearchNotes(5)) catch { _ => return 36 }
+            if !d.board.rows.is_empty() { return 37 }
+            handle(mut d,.NoteFilter(5,"")) catch { _ => return 38 }
+            handle(mut d,.SearchNotes(6)) catch { _ => return 39 }
+            if d.board.rows.len() != 2 { return 40 }
+            handle(mut d,.Ask(0)) catch { _ => return 41 }
+            if !d.has_transcript || d.full_chat { return 42 }
+            handle(mut d,.ChatMode) catch { _ => return 43 }
+            handle(mut d,.Ask(1)) catch { _ => return 44 }
+            if d.full_chat { return 45 }
             return 0
         }
         if cmd == "--check-tray" {
@@ -371,13 +397,16 @@ pub fn main() -> u8 {
             let task = fork { worker(jobs,done) }
             loop {
                 let panel_on_open = d.panel
+                let popup_on_open = d.dialog.clone()
+                let opened_zoom = d.zoom
                 if d.panel == .Settings {
                     d.setup.gpu = accelerator()
                     refresh_endpoints(mut d.sound)
                 }
-                let width: f32 = if d.compact { 334.0 } else if d.panel == .Author { 840.0 } else if d.panel == .Setup { 680.0 } else if d.panel == .Settings || d.panel == .Log { 800.0 } else if d.panel == .Chat { 640.0 } else if d.panel == .Notes || d.panel == .Editor { 880.0 } else if d.panel == .Hours { 820.0 } else { 580.0 }
-                let height: f32 = if d.compact { 44.0 } else if d.panel == .Author { 720.0 } else if d.panel == .Setup { 560.0 } else if d.panel == .Log { 600.0 } else if d.panel == .Chat { 620.0 } else { 680.0 }
-                let host = ui.Window.open(width,height,"ScribaDev",if d.theme == "light" { .Light } else { .Dark },if d.compact { .FloatingPanel {} } else { .Standard { min_w_pt: 500.0, min_h_pt: 400.0 } })
+                let (width,height) = window_size(d)
+                let popup = !d.dialog.is_empty() || d.panel == .People
+                let title = if d.panel == .Home || d.compact { "ScribaDev" } else { "${heading(d.panel)} · ScribaDev" }
+                let host = ui.Window.open(width,height,title,if d.theme == "light" || d.theme == "system" && !d.system_dark { .Light } else { .Dark },if d.compact { .FloatingPanel {} } else { .Standard { min_w_pt: if popup { width } else { 500.0 }, min_h_pt: if popup { height } else { 400.0 } } })
                 if !host.is_open() {
                     std.os.write_stderr("Falha ao abrir a janela do ScribaDev.\n")
                     if d.compact { d.compact = false
@@ -404,7 +433,7 @@ pub fn main() -> u8 {
                     startup.after(std.time.millis(500),.Detect)
                     if state.dialog == "ask" && state.ask_seconds > 0 { startup.after(std.time.millis(1000),.AskTimeout) }
                     if state.busy { startup.after(std.time.millis(100),.Poll) }
-                    if state.session.is_some() { startup.after(std.time.millis(1000),.Tick) }
+                    if state.session.is_some() { startup.after(std.time.millis(if state.preview_on { 250 } else { 1000 }),.Tick) }
                     move startup
                 }
                 let shell_id = host.host_handle()
@@ -427,8 +456,16 @@ pub fn main() -> u8 {
                         cmds.focus(field)
                         return move cmds
                     }
+                    if e is .CopyNote {
+                        state.message = if ui.engine.host_clipboard_write(shell_id,state.content) { "Nota copiada." } else { "Não foi possível copiar a nota." }
+                        return move cmds
+                    }
                     if e is .CopyFault {
                         state.fault_status = if ui.engine.host_clipboard_write(shell_id,state.fault) { "Erro copiado." } else { "Não foi possível copiar." }
+                        return move cmds
+                    }
+                    if e is .LogOption(action,_) && action >= 9 {
+                        log_command(mut state,shell_id,action)
                         return move cmds
                     }
                     if e is .StoreKey(i) {
@@ -462,7 +499,11 @@ pub fn main() -> u8 {
                     if e is .AskTimeout {
                         if state.dialog == "ask" && state.ask_seconds > 0 {
                             state.ask_seconds -= 1
-                            if state.ask_seconds == 0 { state.dialog = "" }
+                            if state.ask_seconds == 0 { state.dialog = ""
+                                state.speakers = 0
+                                state.reopen = true
+                                cmds.quit()
+                            }
                             else { cmds.after(std.time.millis(1000),.AskTimeout) }
                         }
                         return move cmds
@@ -570,11 +611,9 @@ pub fn main() -> u8 {
                     }
                     if tick && state.preview_on && state.session.is_some() {
                         let size = preview_length(state.live_folder)
-                        if size != state.preview_bytes {
-                            let tail = preview_tail(state.live_folder)
-                            if !tail.is_empty() { state.live_text = tail
-                                state.preview_bytes = size
-                            }
+                        if size == std.u64.MAX || size != state.preview_bytes {
+                            state.live_text = preview_tail(state.live_folder)
+                            state.preview_bytes = size
                         }
                     }
                     loop {
@@ -584,13 +623,13 @@ pub fn main() -> u8 {
                             state.live_text.push(row[1].clone())
                         }
                     }
-                    if state.session.is_some() && (!before || tick) { cmds.after(std.time.millis(1000),.Tick) }
+                    if state.session.is_some() && (!before || tick) { cmds.after(std.time.millis(if state.preview_on { 250 } else { 1000 }),.Tick) }
                     let recording = state.session.is_some()
                     if recording && !before && overlay_enabled(state) && state.panel == .Home { state.compact = true }
                     if before && !recording { state.compact = false
                         state.hidden = false
                     }
-                    if state.reopen || (panel_on_open != state.panel && (state.panel == .Chat || state.panel == .Editor || state.panel == .Log)) || compact != state.compact || before != recording || (saved && state.panel == .Home) || (setup && state.panel != .Setup) {
+                    if state.reopen || panel_on_open != state.panel || popup_on_open != state.dialog || opened_zoom != state.zoom || compact != state.compact || before != recording || (saved && state.panel == .Home) || (setup && state.panel != .Setup) {
                         state.reopen = true
                         cmds.quit()
                     }

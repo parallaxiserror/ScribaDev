@@ -49,7 +49,9 @@ Quando o TinyASR já está instalado e selecionado para transcrição local, o d
 
 O aplicativo mantém um modelo em memória para as próximas transcrições da sessão. Cada gravação recebe decodificadores próprios. Antes de reutilizar o modelo, o aplicativo verifica caminho, identidade, tamanho e datas de modificação e alteração de cada arquivo. Mudanças invalidam a cópia residente. Trocar entre idioma automático e fixo também provoca novo carregamento. O cache não é gravado em disco e chamadas distintas da CLI não o compartilham. Uma sessão com o modelo carregado mantém memória reservada após o processamento.
 
-O [workflow do plugin](../.github/workflows/tinyasr.yml) compila o código Rust da revisão fixada de TinyASR para Windows x64 e macOS universal e verifica os símbolos da API 10. O desktop C++ não precisa do compilador Rust. Para publicar uma nova compilação, use outra revisão e outra tag e atualize os tamanhos e hashes em [tiny_plugin.hpp](../native/tiny_plugin.hpp). Os binários de uma revisão publicada precisam permanecer intactos.
+O macOS requer Apple Silicon. A revisão de desenvolvimento baixa [libtinyasr-arm64.dylib](https://github.com/parallaxiserror/ScribaDev/releases/download/tinyasr-api10-r1/libtinyasr-arm64.dylib) e a instala como `libtinyasr.dylib` em `plugins/tinyasr/api10-r1-arm64`. Para importar sem conexão, coloque a biblioteca ARM64 com o nome `libtinyasr.dylib` ao lado dos cinco arquivos comuns. A pasta separada preserva o plugin de versões anteriores. O tamanho esperado é 1.133.120 bytes e o SHA-256 é `43d9fd678fb5a7bd6f2f51fad1ed9563bf6ab229fd80dba31694852579c71a4c`.
+
+O [workflow do plugin](../.github/workflows/tinyasr.yml) compila o código Rust da revisão fixada de TinyASR para Windows x64 e macOS ARM64 e verifica os símbolos da API 10. O desktop C++ não precisa do compilador Rust. Para publicar uma nova compilação, use outra revisão e outra tag e atualize os tamanhos e hashes em [tiny_plugin.hpp](../native/tiny_plugin.hpp). Os binários de uma revisão publicada precisam permanecer intactos.
 
 ## Compilação
 

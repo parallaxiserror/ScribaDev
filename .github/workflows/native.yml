@@ -2,7 +2,7 @@ name: Desktop C++ e Qt
 on:
   workflow_dispatch:
   push:
-    branches: [main, 'feat/desktop-nativo-*']
+    branches: [main, port/blood, 'feat/desktop-nativo-*']
     paths:
       - 'native/**'
       - 'tools/**'
@@ -32,6 +32,11 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
+      - name: Confirmar runner nativo Apple Silicon
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          [[ "$RUNNER_ARCH" == ARM64 && "$(uname -m)" == arm64 ]]
       - run: cmake -P tools/qt-sdk.cmake
       - name: Preparar modelo exclusivo dos testes de inferência
         run: cmake -DSCRIBA_SPEECH_TESTS=ON -P tools/speech_model.cmake
@@ -55,6 +60,23 @@ jobs:
           $session = if ($IsWindows) { 'build/release9/Release/check-tiny-session.exe' } else { 'build/metal8/check-tiny-session' }
           cmake "-Dcli=$((Resolve-Path $cli).Path)" "-Dsession_test=$((Resolve-Path $session).Path)" -Ddiarization=ON -P tools/tinyasr-flow.cmake
           if ($LASTEXITCODE) { throw 'Falha na validação do plugin opcional' }
+      - name: Validar TinyASR Live no pacote Qt para Apple Silicon
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          payload=$(mktemp -d "$RUNNER_TEMP/tiny-live.XXXXXXXX")
+          origin=https://github.com/parallaxiserror/ScribaDev/releases/download/tinyasr-api10-r1
+          for asset in libtinyasr-arm64.dylib en-es-it-pt.tzf.qz silero_vad.onnx.qz tinylid.bin.qz LICENSE silero.LICENSE; do
+            local_name=${asset/libtinyasr-arm64.dylib/libtinyasr.dylib}
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              --connect-timeout 15 --max-time 120 --retry 3 "$origin/$asset" -o "$payload/$local_name"
+          done
+          [[ "$(lipo -archs "$payload/libtinyasr.dylib")" == arm64 ]]
+          app=dist/native-macos/ScribaDev-Nativo.app/Contents
+          export DYLD_FRAMEWORK_PATH="$PWD/$app/Frameworks"
+          pwsh -NoProfile -NonInteractive -File tools/test-qt-tiny-live.ps1 \
+            -Exe "$app/MacOS/scribadev" -WorkerExe build/metal8/check-tiny-session -Payload "$payload"
       - uses: actions/upload-artifact@v4
         with:
           name: ScribaDev-${{ runner.os }}-${{ runner.arch }}

@@ -13,7 +13,11 @@ namespace scriba::pure::tiny {
 // Digests are part of the desktop, never taken from the download server.
 // Only this fixed set of files can be installed. Bump both identifiers when
 // shipping different assets, so an old client never loads the new ABI.
+#ifdef Q_OS_MACOS
+inline constexpr char revision[] = "api10-r1-arm64";
+#else
 inline constexpr char revision[] = "api10-r1";
+#endif
 inline constexpr char baseUrl[] = "https://github.com/parallaxiserror/ScribaDev/releases/download/tinyasr-api10-r1/";
 struct Asset {
     const char* name;
@@ -27,7 +31,7 @@ struct Asset {
 
 inline constexpr std::array<Asset,6> assets{{
 #ifdef Q_OS_MACOS
-    {"libtinyasr.dylib", 2640448, "ea2bc02e23ba8e45e2ecfba9efbeb218ff8a9daa3af402d3bfe888b95114e6b9"},
+    {"libtinyasr.dylib", 1133120, "43d9fd678fb5a7bd6f2f51fad1ed9563bf6ab229fd80dba31694852579c71a4c"},
 #else
     {"tinyasr.dll", 1186816, "26029e0d8dff70ded9cab27db2644fe014864a4f2126ee897042ee9a3cfedb49"},
 #endif

@@ -11,7 +11,10 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
-if (!$IsWindows -and !$IsMacOS) { throw 'Use Windows x64 ou macOS.' }
+if (!$IsWindows -and !$IsMacOS) { throw 'Use Windows x64 ou macOS ARM64.' }
+if ($IsMacOS -and [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -ne 'Arm64') {
+    throw 'A compilação e o teste do TinyASR no macOS exigem PowerShell nativo ARM64.'
+}
 $revision = 'c2e03f26442ab2e4b9e14c3919a85eede2f86d84'
 $inputs = [ordered]@{
     'Cargo.toml' = '5dab821465c3c5bdbdbc9ec7b6738b77385054771b2f769d0b907feeba013507'
@@ -88,24 +91,20 @@ foreach ($file in $inputs.Keys) {
 Push-Location $src
 try {
     cargo generate-lockfile --offline
-    $targets = if ($IsWindows) { 'x86_64-pc-windows-msvc' } else { 'x86_64-apple-darwin', 'aarch64-apple-darwin' }
-    foreach ($target in $targets) {
-        # Keep runtime SIMD dispatch on x86 and NEON on arm64. Never tune to the build runner.
-        cargo --config "profile.release.lto=`"$Lto`"" rustc --offline --locked --release --features c-api --lib --crate-type cdylib --target $target --target-dir "$work/target"
-    }
+    $target = if ($IsWindows) { 'x86_64-pc-windows-msvc' } else { 'aarch64-apple-darwin' }
+    # Keep runtime SIMD dispatch on Windows and NEON on Apple Silicon.
+    cargo --config "profile.release.lto=`"$Lto`"" rustc --offline --locked --release --features c-api --lib --crate-type cdylib --target $target --target-dir "$work/target"
 } finally { Pop-Location }
 
 if ($IsWindows) {
     $platform = [Directory]::CreateDirectory("$Output/windows").FullName
     $plugin = "$platform/tinyasr.dll"
-    Copy-Item -LiteralPath "$work/target/x86_64-pc-windows-msvc/release/tinyasr.dll" -Destination $plugin
+    Copy-Item -LiteralPath "$work/target/$target/release/tinyasr.dll" -Destination $plugin
 } else {
     $platform = [Directory]::CreateDirectory("$Output/macos").FullName
-    $plugin = "$platform/libtinyasr.dylib"
-    $slices = foreach ($target in $targets) { "$work/target/$target/release/libtinyasr.dylib" }
-    lipo -create @slices -output $plugin
-    # -verify_arch consumes all remaining arguments as architecture names.
-    lipo $plugin -verify_arch arm64 x86_64
+    $plugin = "$platform/libtinyasr-arm64.dylib"
+    Copy-Item -LiteralPath "$work/target/$target/release/libtinyasr.dylib" -Destination $plugin
+    if ((lipo -archs $plugin).Trim() -ne 'arm64') { throw 'O plugin deve conter somente a arquitetura arm64.' }
     codesign --force --sign - $plugin
     codesign --verify --strict $plugin
 }

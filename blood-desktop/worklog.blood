@@ -13,7 +13,36 @@ struct HourLine {
     suggested: bool = false
 }
 
+struct TimeGroup {
+    label: str
+    minutes: i64 = 0
+    extra: i64 = 0
+    sent: i64 = 0
+}
+
+fn hour_report(rows: Vec<HourLine>) -> Vec<TimeGroup> {
+    let groups = Vec.new<TimeGroup>()
+    let index = Map.new<str,u64>()
+    for row in rows {
+        if row.suggested { continue }
+        let key = "${row.client.len()}:${row.client}${row.project}"
+        let i = index.get_cloned(key) ?? groups.len()
+        if i == groups.len() {
+            index.insert(key,i)
+            let client = if row.client.is_empty() { "Sem cliente" } else { row.client.clone() }
+            groups.push(TimeGroup { label: combine(client,row.project," · ") })
+        }
+        groups[i].minutes += row.minutes
+        if row.extra { groups[i].extra += row.minutes }
+        if row.posted { groups[i].sent += row.minutes }
+    }
+    groups.sort_by(|a,b| if a.label < b.label { .Less } else if a.label > b.label { .Greater } else { .Equal })
+    groups
+}
+
 struct Worklog {
+    filter: str = ""
+    summary: Vec<TimeGroup> = []
     rows: Vec<HourLine> = []
     clients: Vec<str> = []
     page: u64 = 0
@@ -50,6 +79,7 @@ fn load_month(mut book: Worklog, db: u64, month: str) needs { Sql, std.Unsafe } 
             client: column(s,5)?, project: column(s,6)?, note: column(s,7)?, extra: Sql.integer(s,8) != 0,
             posted: Sql.integer(s,9) != 0, suggested: column(s,10)? == "suggested" })
     }
+    book.summary = hour_report(rows)
     book.rows = move rows
     let c = prepare(db,"SELECT name,COALESCE(group_concat(p.code,', '),'') FROM clients c LEFT JOIN projects p ON p.client_id=c.id AND p.active=1 WHERE c.active=1 GROUP BY c.id ORDER BY name")?
     defer { let _ = Sql.finalize(c) }
@@ -93,9 +123,9 @@ fn month_view(d: Desk, mut v: ui.View<Event>, t: Ink) {
             if row.posted { sent += row.minutes } else { pending += 1 }
         }
     }
-    let tabs = ["Apontamentos","Sugestões ($proposed)","A lançar ($pending)","Cadastro"]
+    let tabs = ["Apontamentos","Sugestões ($proposed)","A lançar ($pending)","Cadastro","Relatório"]
     v.row("tabs",ui.Box { gap: 2.0 }) { mut v =>
-        for i in 0..4u64 { v.button_styled("tab-$i",tabs[i],if i == book.page { t.selected } else { t.tab },.HourPage(i)) }
+        for i in 0..tabs.len() { v.button_styled("tab-$i",tabs[i],if i == book.page { t.selected } else { t.tab },.HourPage(i)) }
         v.space()
         v.button_styled("back","Voltar",t.gear,.Go(.Home))
     }
@@ -120,6 +150,22 @@ fn month_view(d: Desk, mut v: ui.View<Event>, t: Ink) {
         v.button_styled("add","Adicionar…",t.primary,.Go(.Add))
         v.button_styled("sync","Sincronizar",t.btn,.Run("sync"))
     }
+    v.field("search","Filtrar por cliente, projeto ou descrição",book.filter,ui.FieldSpec { style: t.field }) { move s => Event.HourFilter(move s) }
+    let term = std.text.lower(book.filter.trim())
+    if book.page == 4 {
+        v.scroll("report",ui.Box { h: .Fill, style: t.field, gap: 8.0 }) { mut v =>
+            v.text("title","Horas confirmadas por cliente e projeto",t.h)
+            if book.summary.is_empty() { v.text("none","Sem apontamentos confirmados neste mês.",t.muted) }
+            for i in 0..book.summary.len() {
+                let g = book.summary[i]
+                if !term.is_empty() && !std.text.lower(g.label).contains(term) { continue }
+                v.col_ix(i,ui.Box { gap: 4.0, style: t.band }) { mut v =>
+                    v.text_box("name",g.label,.Fill,.Hug,t.h)
+                    v.text_box("amount","Total ${hhmm(g.minutes)}   ·   extras ${hhmm(g.extra)}   ·   lançado ${hhmm(g.sent)}   ·   a lançar ${hhmm(g.minutes-g.sent)}",.Fill,.Hug,t.normal)
+                }
+            }
+        }
+    } else {
     v.scroll("entries",ui.Box { h: .Fill, style: t.field, gap: 5.0 }) { mut v =>
         let wide = v.width() > 700.0
         v.row("header",ui.Box { gap: 6.0 }) { mut v =>
@@ -134,6 +180,7 @@ fn month_view(d: Desk, mut v: ui.View<Event>, t: Ink) {
         for i in 0..book.rows.len() {
             let row = book.rows[i]
             if book.page == 1 && !row.suggested || book.page == 2 && (row.posted || row.suggested) { continue }
+            if !term.is_empty() && !std.text.lower(row.client).contains(term) && !std.text.lower(row.project).contains(term) && !std.text.lower(row.note).contains(term) { continue }
             if row.day != day { day = row.day.clone()
                 v.text("day-$i",day,t.h)
             }
@@ -151,7 +198,8 @@ fn month_view(d: Desk, mut v: ui.View<Event>, t: Ink) {
             }
         }
     }
-    v.text("summary","Total ${hhmm(accepted)}   ·   lançado ${hhmm(sent)}   ·   a lançar ${hhmm(accepted-sent)}   ·   sugestões ${hhmm(suggestions)}",t.muted)
+    }
+    v.text("summary","Mês ${hhmm(accepted)}   ·   lançado ${hhmm(sent)}   ·   a lançar ${hhmm(accepted-sent)}   ·   sugestões ${hhmm(suggestions)}",t.muted)
     v.row("actions",ui.Box { gap: 5.0 }) { mut v =>
         v.button_styled("backup","Backup",t.btn,.Run("backup"))
         v.button_styled("export","Exportar XLSX",t.btn,.Run("export"))
@@ -178,4 +226,19 @@ test "month filters, register project, confirm, post and unpost" {
             assert b.rows[0].posted == sent && !b.rows[0].suggested
         }
     }
+}
+
+test "report excludes suggestions and splits projects, extras and pending time" {
+    let row = HourLine { id: 1, day: "2026-12-01", period: "10:00-11:00", minutes: 60, client: "A", project: "P", note: "" }
+    let lines = Vec.new<HourLine>()
+    lines.push(row.clone())
+    row.posted = true
+    row.extra = true
+    lines.push(row.clone())
+    row.project = "Q"
+    lines.push(row.clone())
+    row.suggested = true
+    lines.push(row.clone())
+    let result = hour_report(lines)
+    assert result.len() == 2 && result[0].minutes == 120 && result[0].sent == 60 && result[0].extra == 60 && result[1].minutes == 60
 }

@@ -121,6 +121,13 @@ fn home(d: Desk, mut v: ui.View<Event>, t: Ink) {
         v.button_box("log","Log",.Fixed(54.0),.Fixed(32.0),t.btn,.Go(.Log))
         v.button_box("settings","⚙",.Fixed(35.0),.Fixed(32.0),t.gear,.Go(.Settings))
     }
+    if !d.latest.is_empty() {
+        v.row("release",ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            v.text("new","Nova versão ${d.latest} disponível",t.accent)
+            v.space()
+            v.button_styled("get","Baixar",t.primary,.Run("releases"))
+        }
+    }
     v.row("call",ui.Box { align: .Center, gap: 10.0, style: t.box, h: .Fixed(54.0) }) { mut v =>
         if d.session.is_some() {
             v.text("status","●  Gravando  ${two(d.timer/60)}:${two(d.timer%60)}",t.h)
@@ -133,9 +140,9 @@ fn home(d: Desk, mut v: ui.View<Event>, t: Ink) {
         v.button_box("audio",if d.session.is_some() { "■  Parar" } else { "◉ Gravar agora" },.Fixed(124.0),.Fixed(30.0),t.primary,.Record)
     }
     v.row("stats",ui.Box { align: .Center, gap: 20.0, style: t.box, h: .Fixed(34.0) }) { mut v =>
-        v.text("meetings","▢  ${d.board.total} reuniões",t.normal)
+        v.text("meetings",if d.board.total == 1 { "▢  1 reunião" } else { "▢  ${d.board.total} reuniões" },t.normal)
         v.text("minutes","${d.board.minutes}min gravadas",t.normal)
-        v.text("clients","${d.board.clients} clientes",t.normal)
+        v.text("clients",if d.board.clients == 1 { "1 cliente" } else { "${d.board.clients} clientes" },t.normal)
     }
     v.scroll("body",ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
         if d.session.is_some() && !d.live_text.is_empty() {

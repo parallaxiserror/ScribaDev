@@ -132,3 +132,28 @@ test "only recognized artifacts are retired" {
     assert known_output("mic.live.jsonl") && known_output("notas.md.bak")
     assert !known_output(".lock") && !known_output("meu.md") && !known_output("mic.wav.bak.bak")
 }
+
+fn retention_enabled() -> bool needs { std.sys.Env, std.sys.Fs } {
+    let cfg = config(profile()) catch { _ => return false }
+    let .Some(audio) = cfg.get_table("audio") else { return false }
+    (audio.get_bool("auto_retention") ?? false) && (audio.get_int("retention_days") ?? 30) > 0
+}
+
+fn daily_retention() -> Output needs { Sql, std.sys.FsSys, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { DbError } {
+    let skip = Output { text: "" }
+    if !retention_enabled() { return skip }
+    let path = std.path.join(profile(),"retention-day.txt")
+    let .Some(lock) = std.sys.Fs.try_lock_path(path) catch { _ => fail .Query } else { return skip }
+    defer { lock.release() }
+    let stamp = local_now()?
+    let day = stamp[0..10].clone()
+    if exists(path) && (std.sys.Fs.read_text(path) catch { _ => fail .Query }) == day { return skip }
+    let result = purge(["purge"])?
+    store_text(path,day)?
+    result
+}
+
+fn retention_action(args: Vec<str>) -> Output needs { Sql, std.sys.FsSys, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { DbError } {
+    if args[0] == "--daily-retention" { return daily_retention()? }
+    purge(args)?
+}

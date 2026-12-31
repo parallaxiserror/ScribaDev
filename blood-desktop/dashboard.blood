@@ -17,38 +17,47 @@ struct Dashboard {
     tasks: Vec<TaskRow> = []
 }
 
-fn dashboard(dir: str, term: str, limit: i64, group: u64) -> Dashboard needs { Sql, std.Unsafe, std.sys.Fs } fails { DbError } {
+fn dashboard(dir: str, term: str, home: bool, expanded: bool, group: u64, days: i64) -> Dashboard needs { Sql, std.Unsafe, std.sys.Fs } fails { DbError } {
     let path = std.path.join(dir,"index.db")
     if !exists(path) { return Dashboard {} }
     let db = database(path,1)?
     defer { let _ = Sql.close(db) }
     if db_version(db)? != 3 { fail .Query }
     let value = Dashboard {}
-    let counts = prepare(db,"SELECT COUNT(*),COUNT(DISTINCT NULLIF(client,'')),COALESCE(SUM(duration_s),0) FROM meetings WHERE status='done'")?
-    defer { let _ = Sql.finalize(counts) }
-    if !next(counts)? { fail .Query }
-    value.total = Sql.integer(counts,0)
-    value.clients = Sql.integer(counts,1)
-    value.minutes = Sql.integer(counts,2)/60
-    let .Some(q) = parse_search(["search","--",term.clone()]) else { fail .Query }
-    let query = query_for(q)
-    query.sql = query.sql.replace("SELECT m.*","SELECT m.title,m.client,m.started_at,m.duration_s,m.folder,(SELECT count(*) FROM participants p WHERE p.meeting_id=m.id)")
-    let rows = prepare(db,query.sql)?
-    defer { let _ = Sql.finalize(rows) }
-    let k: i32 = 1
-    for arg in query.args { bind(rows,k,arg)?
-        k += 1
+    let limit: i64 = if home { 5 } else { 250 }
+    if home && !expanded {
+        let counts = prepare(db,"SELECT COUNT(*),COUNT(DISTINCT NULLIF(client,'')),COALESCE(SUM(duration_s),0) FROM meetings WHERE status='done'")?
+        defer { let _ = Sql.finalize(counts) }
+        if !next(counts)? { fail .Query }
+        value.total = Sql.integer(counts,0)
+        value.clients = Sql.integer(counts,1)
+        value.minutes = Sql.integer(counts,2)/60
     }
-    if Sql.bind_int(rows,k,limit) != 0 { fail .Query }
-    while next(rows)? {
-        value.rows.push(Meeting { title: column(rows,0)?, client: column(rows,1)?, start: column(rows,2)?,
-            minutes: Sql.integer(rows,3)/60, folder: column(rows,4)?, people: Sql.integer(rows,5) })
+    if !expanded {
+        let .Some(q) = parse_search(["search","--",term.clone()]) else { fail .Query }
+        let query = query_for(q)
+        query.sql = query.sql.replace("SELECT m.*","SELECT m.title,m.client,m.started_at,m.duration_s,m.folder,(SELECT count(*) FROM participants p WHERE p.meeting_id=m.id)")
+        let rows = prepare(db,query.sql)?
+        defer { let _ = Sql.finalize(rows) }
+        let k: i32 = 1
+        for arg in query.args { bind(rows,k,arg)?
+            k += 1
+        }
+        if Sql.bind_int(rows,k,limit) != 0 { fail .Query }
+        while next(rows)? {
+            value.rows.push(Meeting { title: column(rows,0)?, client: column(rows,1)?, start: column(rows,2)?,
+                minutes: Sql.integer(rows,3)/60, folder: column(rows,4)?, people: Sql.integer(rows,5) })
+        }
     }
-    if limit > 5 { return value }
+    if !home { return value }
     let clause = if group == 1 { " AND upper(a.label)='BLOQUEANTE'" } else { "" }
-    let tasks = prepare(db,"SELECT m.folder,a.text,a.key,m.client FROM action_items a JOIN meetings m ON a.meeting_id=m.id WHERE a.state=?$clause ORDER BY m.started_at DESC,a.position LIMIT 1000")?
-    bind(tasks,1,["open","open","done","dismissed","archived"][group])?
+    if !expanded && days > 0 && days <= 3650 {
+        clause.push(" AND m.started_at>=date('now','localtime','-$days days')")
+    }
+    let cap = if expanded { "1000" } else { "5" }
+    let tasks = prepare(db,"SELECT m.folder,a.text,a.key,m.client FROM action_items a JOIN meetings m ON a.meeting_id=m.id WHERE a.state=?$clause ORDER BY m.started_at DESC,a.position LIMIT $cap")?
     defer { let _ = Sql.finalize(tasks) }
+    bind(tasks,1,["open","open","done","dismissed","archived"][group])?
     while next(tasks)? {
         value.tasks.push(TaskRow { folder: column(tasks,0)?, detail: column(tasks,1)?, key: column(tasks,2)?, client: column(tasks,3)? })
     }

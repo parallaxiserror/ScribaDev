@@ -1,0 +1,82 @@
+namespace scriba_cli
+
+// Recover into a new sibling directory. A short final frame is never padded,
+// and the original WAV and metadata remain available for manual inspection.
+fn recover_pcm(src: str, dest: str) -> f64 needs { std.sys.Fs } fails { DbError } {
+    let info = std.sys.Fs.lstat(src) catch { _ => fail .Query }
+    if info.kind != .File || info.len < 46 { fail .Query }
+    let input = std.sys.Fs.open(src,.Read) catch { _ => fail .Query }
+    defer { std.sys.Fs.close(move input) catch { _ => () } }
+    let h = std.sys.Fs.read_exact_at(input,0,44) catch { _ => fail .Query }
+    if !scriba.wave_format(h) { fail .Query }
+    let stride = scriba.le16(h,32)
+    let rate = scriba.le32(h,24)
+    if stride > 64 || rate < 8000 || rate > 384000 { fail .Query }
+    let frames = (info.len-44)/stride
+    let size = frames*stride
+    if frames == 0 || !scriba.wave_patch(mut h,size) { fail .Query }
+    let out = std.sys.Fs.open(dest,.ReadWriteCreateNew) catch { _ => fail .Query }
+    defer { std.sys.Fs.close(move out) catch { _ => () } }
+    std.sys.Fs.write_all(out,h) catch { _ => fail .Query }
+    let pos: u64 = 0
+    while pos < size {
+        let n = std.num.min(size-pos,1048576)
+        let block = std.sys.Fs.read_exact_at(input,44+pos,n) catch { _ => fail .Query }
+        std.sys.Fs.write_all(out,block) catch { _ => fail .Query }
+        pos += n
+    }
+    std.sys.Fs.sync(out,.Stable) catch { _ => fail .Query }
+    let after = std.sys.Fs.lstat(src) catch { _ => fail .Query }
+    if info.len != after.len { fail .Query }
+    frames.to_f64()/rate.to_f64()
+}
+
+fn recover_session(path: str) -> str needs { std.sys.Fs, std.sys.FsSys, std.sys.Clock } fails { DbError } {
+    let folder = clean_folder(path)
+    let parent = std.path.parent_in(flavor(),folder) catch { _ => fail .Query }
+    if folder == parent || !indexed_folder(parent,folder) || exists(std.path.join(folder,".lock")) { fail .Query }
+    let key = std.path.join(folder,"meta.json")
+    let .Some(lock) = std.sys.Fs.try_lock_path(key) catch { _ => fail .Query } else { fail .Query }
+    defer { lock.release() }
+    let data = read_object(key)?
+    let status = value(data,"status")
+    if status != "recording" && status != "failed" && !(std.json.Cursor.new(data).bool_or("interrupted",false) catch { _ => false }) { fail .Query }
+    let dest = "${folder}_recuperada"
+    if exists(dest) { fail .Query }
+    let stage = std.path.join(parent,".recovery-${std.sys.Clock.now()}")
+    std.sys.Fs.create_dir(stage) catch { _ => fail .Query }
+    errdefer { std.sys.Fs.remove_tree(stage) catch { _ => () } }
+    let duration: f64 = 0.0
+    for name in ["mic.wav","loopback.wav"] {
+        let src = std.path.join(folder,name)
+        if !exists(src) { continue }
+        duration = std.num.max(duration,recover_pcm(src,std.path.join(stage,name))?)
+    }
+    if duration <= 0.0 || read_object(key)? != data { fail .Query }
+    let props: Vec<Property> = [quoted("status","recorded"),decimal("duration_seconds",duration),quoted("recovered_from",folder),
+        Property { key: "interrupted", raw: "false" },Property { key: "screenshots", raw: "" },Property { key: "export_path", raw: "" },
+        Property { key: "error", raw: "" }]
+    store_text(std.path.join(stage,"meta.json"),change_json(data,props)?)?
+    if exists(dest) { fail .Query }
+    std.sys.Fs.rename(stage,dest) catch { _ => fail .Query }
+    dest
+}
+
+fn interrupted_folders() -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.FsSys } fails { DbError } {
+    let dir = profile()
+    let root = recordings(dir,config(dir)?)?
+    let out = Vec.new<str>()
+    if valid_dir(root) {
+        for folder in meeting_folders(root)? {
+            if !indexed_folder(root,folder) || exists(std.path.join(folder,".lock")) { continue }
+            let data = read_object(std.path.join(folder,"meta.json")) catch { _ => continue }
+            if value(data,"status") == "recording" || value(data,"status") == "failed" ||
+                (std.json.Cursor.new(data).bool_or("interrupted",false) catch { _ => false }) {
+                if !exists("${folder}_recuperada") && (exists(std.path.join(folder,"mic.wav")) || exists(std.path.join(folder,"loopback.wav"))) {
+                    out.push(folder.clone())
+                }
+            }
+        }
+    }
+    out
+}

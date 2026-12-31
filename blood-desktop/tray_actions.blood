@@ -21,6 +21,11 @@ fn tray_actions(active: bool, hours: bool) -> Vec<MenuEntry> {
 }
 
 fn tray_event(mut d: Desk, id: u64) -> Event {
+    if d.panel == .Editor && draft_text(d.draft) != d.draft.initial && id != 10 {
+        d.hidden = false
+        d.reopen = true
+        return .DraftAction("protect")
+    }
     if id == 8 { return .Record }
     if id == 9 { return .Restart }
     if id == 10 { return .Shot }

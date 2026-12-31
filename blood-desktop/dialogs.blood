@@ -91,7 +91,20 @@ fn pending_list(d: Desk, mut v: ui.View<Event>, t: Ink) {
 fn dialog_view(d: Desk, mut v: ui.View<Event>, t: Ink) {
     v.col("dialog",ui.Box { style: t.root, h: .Fill, gap: 10.0 }) { mut v =>
         v.key(.Escape,ui.Mods {},.Dialog(""))
-        if d.dialog == "pending" { pending_list(d,mut v,t) }
+        if d.dialog == "recover" {
+            v.text("title","Recuperar gravação",t.title)
+            v.text_box("info","A recuperação cria uma cópia do áudio e preserva a pasta original. Escolha somente gravações já interrompidas.",.Fill,.Hug,t.muted)
+            v.scroll("candidates",ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+                if d.damaged.is_empty() { v.text("none","Nenhuma gravação interrompida encontrada.",t.normal) }
+                for i in 0..d.damaged.len() {
+                    v.col_ix(i,ui.Box { style: t.band, gap: 5.0 }) { mut v =>
+                        v.text_box("path",d.damaged[i],.Fill,.Hug,t.normal)
+                        v.button_styled("copy","Recuperar áudio",t.btn,.Restore(i))
+                    }
+                }
+            }
+            v.button_styled("back","Voltar",t.btn,.Dialog(""))
+        } else if d.dialog == "pending" { pending_list(d,mut v,t) }
         else if d.dialog == "tinyasr-download" { download_details(mut v,t) }
         else if d.dialog == "ask" {
             v.text("label","Reunião encerrada",t.muted)

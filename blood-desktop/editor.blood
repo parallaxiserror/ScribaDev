@@ -1,6 +1,12 @@
 namespace scriba_cli
 
 struct Draft {
+    query: str = ""
+    replacement: str = ""
+    match_line: u64 = 0
+    found: bool = false
+    saved_edit: Vec<str> = []
+    preview: bool = false
     path: str = ""
     initial: str = ""
     lines: Vec<str> = []
@@ -59,6 +65,29 @@ fn edit_line(mut doc: Draft, pos: u64, insert: bool) {
     doc.discard = false
 }
 
+fn draft_search(mut doc: Draft, replace_all: bool) -> u64 {
+    let needle = doc.query.clone()
+    if needle.is_empty() || doc.lines.is_empty() { return 0 }
+    let start = if doc.found { doc.match_line+1 } else { 0 }
+    let count: u64 = 0
+    doc.found = false
+    for step in 0..doc.lines.len() {
+        let i = (step+start)%doc.lines.len()
+        if !doc.lines[i].contains(needle) { continue }
+        if !doc.found {
+            doc.match_line = i
+            doc.page = i/50
+            doc.found = true
+            if replace_all { doc.saved_edit = doc.lines.clone() }
+        }
+        count += 1
+        if !replace_all { break }
+        doc.lines[i] = doc.lines[i].replace(needle,doc.replacement)
+        doc.discard = false
+    }
+    count
+}
+
 fn editor_view(doc: Draft, mut v: ui.View<Event>, t: Ink) {
     v.row("controls",ui.Box { gap: 6.0, align: .Center }) { mut v =>
         v.button_styled("prev","‹",t.btn,.DraftAction("prev"))
@@ -68,10 +97,28 @@ fn editor_view(doc: Draft, mut v: ui.View<Event>, t: Ink) {
         v.button_styled("cancel",if doc.discard { "Descartar alterações" } else { "Cancelar" },t.btn,.DraftAction("cancel"))
         v.button_styled("save","Salvar",t.primary,.DraftAction("save"))
     }
+    v.row("find",ui.Box { gap: 5.0 }) { mut v =>
+        v.field("find","Localizar",doc.query,ui.FieldSpec { style: t.field }) { move s => Event.DraftQuery(false,move s) }
+        v.button_styled("next","Buscar",t.btn,.DraftAction("find"))
+        v.field("replacement","Substituir por",doc.replacement,ui.FieldSpec { style: t.field }) { move s => Event.DraftQuery(true,move s) }
+        v.button_styled("replace","Trocar todas",t.btn,.DraftAction("replace"))
+    }
+    v.row("tools",ui.Box { gap: 6.0 }) { mut v =>
+        v.button_styled("preview",if doc.preview { "Editar" } else { "Prévia" },t.btn,.DraftAction("preview"))
+        if !doc.saved_edit.is_empty() { v.button_styled("undo","Desfazer operação",t.btn,.DraftAction("undo")) }
+        if doc.found { v.text("match","Linha ${doc.match_line+1}",t.muted) }
+    }
     v.scroll("document",ui.Box { gap: 4.0, h: .Fill }) { mut v =>
         for i in (doc.page*50)..std.num.min(doc.lines.len(),(doc.page+1)*50) {
+            if doc.preview {
+                let line = doc.lines[i]
+                let header = line.starts_with("#")
+                let text = if header { line.replace("#","").trim() } else { line.replace("**","") }
+                v.text_box("preview-$i",text,.Fill,.Hug,if header { t.h } else { t.normal })
+                continue
+            }
             v.row_ix(i,ui.Box { gap: 4.0, align: .Center }) { mut v =>
-                v.text_box("line","${i+1}",.Fixed(40.0),.Hug,t.muted)
+                v.text_box("line","${i+1}",.Fixed(40.0),.Hug,if doc.found && doc.match_line == i { t.accent } else { t.muted })
                 v.field("value","Linha ${i+1}",doc.lines[i],ui.FieldSpec { style: t.field }) { move s => Event.DraftText(i,move s) }
                 v.button_styled("insert","+",t.btn,.DraftRow(i,true))
                 v.button_styled("remove","−",t.btn,.DraftRow(i,false))
@@ -91,4 +138,13 @@ test "markdown draft preserves blank lines, newline style and UTF-8" {
     assert draft_text(doc).contains("\r\nNova\r\n")
     edit_line(mut doc,2,false)
     assert draft_text(doc) == text
+}
+
+test "find wraps across pages, replace all preserves original for undo" {
+    let doc = draft_from("","A\nB\nA",true,false)
+    doc.query = "A"
+    doc.replacement = "X"
+    assert draft_search(mut doc,false) == 1 && doc.match_line == 0
+    assert draft_search(mut doc,false) == 1 && doc.match_line == 2
+    assert draft_search(mut doc,true) == 2 && draft_text(doc) == "X\nB\nX" && doc.saved_edit[0] == "A"
 }

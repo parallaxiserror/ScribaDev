@@ -4,6 +4,30 @@ pub fn main() -> u8 {
     provide { std.tasks.PoolTasks, std.sys.Host, std.sys.FsSys, std.Unsafe, Sql, Platform, StatusBar, StatusMenu, std.os.Libc, Screen, SystemLinks, ui.WindowHost, Audio, Decoder, Tiny, Library, Voices, Power, Titles, Secrets, Capacity } {
         let args = std.os.args()
         let cmd = if args.is_empty() { "run" } else { args[0].clone() }
+        if cmd == "updates" {
+            let tag = check_release() catch { _ => {
+                std.os.write_stderr("Não foi possível verificar as atualizações.\n")
+                return 1
+            } }
+            std.os.print("$tag\n") catch { _ => return 1 }
+            return 0
+        }
+        if cmd == "--check-navigation" {
+            let d = initial(.Home) catch { _ => return 1 }
+            if d.board.total != 2 { return 1 }
+            handle(mut d,.Dialog("pending")) catch { _ => return 1 }
+            if d.dialog != "pending" || !d.board.rows.is_empty() { return 1 }
+            handle(mut d,.Dialog("")) catch { _ => return 1 }
+            if d.board.rows.len() != 2 { return 1 }
+            handle(mut d,.Go(.Notes)) catch { _ => return 1 }
+            handle(mut d,.Edit(0,"Aju")) catch { _ => return 1 }
+            handle(mut d,.Edit(0,"Ajustado")) catch { _ => return 1 }
+            handle(mut d,.SearchNotes(1)) catch { _ => return 1 }
+            if d.board.rows.len() != 2 { return 1 }
+            handle(mut d,.SearchNotes(2)) catch { _ => return 1 }
+            if d.board.rows.len() != 1 || d.preview.title != "Original" { return 1 }
+            return 0
+        }
         if cmd == "--check-tray" {
             let window = ui.Window.open(360.0,160.0,"ScribaDev · teste",.Dark,.Standard { min_w_pt: 300.0, min_h_pt: 120.0 })
             if !window.is_open() { return 1 }
@@ -13,12 +37,36 @@ pub fn main() -> u8 {
             if bar.owner == 0 { return 1 }
             defer { remove_tray(bar) }
             invoke_tray(bar)
-            if read_tray(bar) != 1 || read_tray(bar) != 0 { return 1 }
+            let screen = ui.Scene.new<Event>(360.0,160.0)
+            let d = example()
+            d.hidden = true
+            ui.dispatch_with(mut screen,mut d,.TrayPoll,draw) { mut state, move event, move init =>
+                init.after(std.time.millis(100),move event)
+                move init
+            }
+            window.run_with(mut screen,mut d,16,draw) { mut state, move event, move cmds =>
+                if event is .TrayPoll {
+                    let id = read_tray(bar)
+                    if id == 1 { let _ = tray_event(mut state,id) }
+                    cmds.quit()
+                }
+                move cmds
+            }
+            if d.hidden || !d.reopen || read_tray(bar) != 0 { return 1 }
             std.os.print("Tray OK\n") catch { _ => return 1 }
             return 0
         }
-        if cmd == "purge" {
-            let result = purge(args) catch { _ => {
+        if cmd == "recover" {
+            if args.len() != 2 { return 2 }
+            let path = recover_session(args[1]) catch { _ => {
+                std.os.write_stderr("Falha ao recuperar. Confira os WAV, o estado da reunião e a pasta de destino.\n")
+                return 1
+            } }
+            std.os.print("$path\n") catch { _ => return 1 }
+            return 0
+        }
+        if cmd == "purge" || cmd == "--daily-retention" {
+            let result = retention_action(args) catch { _ => {
                 std.os.write_stderr("Falha na retenção. Verifique os arquivos preservados e o índice.\n")
                 return 1
             } }
@@ -289,7 +337,7 @@ pub fn main() -> u8 {
         let page: Panel = if cmd == "notes" { .Notes } else if cmd == "settings" { .Settings }
             else if cmd == "wizard" { .Author } else if cmd == "setup" { .Setup }
             else if cmd == "timesheet" && args.len() == 1 { .Hours }
-            else if cmd == "run" || cmd == "--minimized" { .Home } else {
+            else if cmd == "run" || cmd == "--minimized" || cmd == "--tray" { .Home } else {
                 std.os.write_stderr("Comando indisponível: $cmd\n")
                 return 2
             }
@@ -299,7 +347,7 @@ pub fn main() -> u8 {
         } }
         if d.panel == .Setup { probe_setup(mut d) }
         let failed = false
-        d.compact = args.contains("--minimized") && d.panel != .Setup
+        d.hidden = (args.contains("--tray") || args.contains("--minimized")) && d.panel != .Setup
         let jobs = std.sync.Channel.new<Vec<str>>(1)
         let done = std.sync.Channel.new<Output>(1)
         let queue = std.sync.Channel.new<str>(8)
@@ -308,8 +356,9 @@ pub fn main() -> u8 {
             let preview = fork { live_worker(queue,messages) }
             let task = fork { worker(jobs,done) }
             loop {
-                let width: f32 = if d.compact { 334.0 } else if d.panel == .Author { 840.0 } else if d.panel == .Setup { 680.0 } else if d.panel == .Settings || d.panel == .Notes { 880.0 } else if d.panel == .Hours { 820.0 } else { 580.0 }
-                let height: f32 = if d.compact { 44.0 } else if d.panel == .Author { 720.0 } else if d.panel == .Setup { 560.0 } else { 680.0 }
+                let panel_on_open = d.panel
+                let width: f32 = if d.compact { 334.0 } else if d.panel == .Author { 840.0 } else if d.panel == .Setup { 680.0 } else if d.panel == .Settings || d.panel == .Log { 800.0 } else if d.panel == .Chat { 640.0 } else if d.panel == .Notes || d.panel == .Editor { 880.0 } else if d.panel == .Hours { 820.0 } else { 580.0 }
+                let height: f32 = if d.compact { 44.0 } else if d.panel == .Author { 720.0 } else if d.panel == .Setup { 560.0 } else if d.panel == .Log { 600.0 } else if d.panel == .Chat { 620.0 } else { 680.0 }
                 let host = ui.Window.open(width,height,"ScribaDev",if d.theme == "light" { .Light } else { .Dark },if d.compact { .FloatingPanel {} } else { .Standard { min_w_pt: 500.0, min_h_pt: 400.0 } })
                 if !host.is_open() {
                     std.os.write_stderr("Falha ao abrir a janela do ScribaDev.\n")
@@ -329,20 +378,39 @@ pub fn main() -> u8 {
                 let compact = d.compact
                 if d.panel != .Setup && !register_keys(mut host,d) { d.message = "Um dos atalhos globais está inválido ou em uso." }
                 let scene = ui.Scene.new<Event>(width,height)
-                let startup = ui.Cmds.new<Event>()
-                if d.has_tray { startup.after(std.time.millis(250),.TrayPoll) }
-                startup.after(std.time.millis(500),.Detect)
-                if d.dialog == "ask" && d.ask_seconds > 0 { startup.after(std.time.millis(1000),.AskTimeout) }
-                if d.busy { startup.after(std.time.millis(100),.Poll) }
-                if d.session.is_some() { startup.after(std.time.millis(1000),.Tick) }
-                ui.dispatch_enqueue(mut scene,move startup)
+                // dispatch_with applies After effects before the first input event.
+                ui.dispatch_with(mut scene,mut d,.Detect,draw) { mut state, move event, move startup =>
+                    if !state.update_checked && state.panel != .Setup { startup.after(std.time.millis(9000),.CheckUpdate) }
+                    startup.after(std.time.millis(15000),.Maintenance)
+                    if state.has_tray { startup.after(std.time.millis(250),.TrayPoll) }
+                    startup.after(std.time.millis(500),.Detect)
+                    if state.dialog == "ask" && state.ask_seconds > 0 { startup.after(std.time.millis(1000),.AskTimeout) }
+                    if state.busy { startup.after(std.time.millis(100),.Poll) }
+                    if state.session.is_some() { startup.after(std.time.millis(1000),.Tick) }
+                    move startup
+                }
                 host.run_with(mut scene,mut d,16,draw) { mut state, move e, move cmds =>
+                    if e is .CheckUpdate {
+                        if state.busy || state.session.is_some() {
+                            cmds.after(std.time.millis(60000),.CheckUpdate)
+                            return move cmds
+                        }
+                        if state.update_checked { return move cmds }
+                        state.silent_update = true
+                        e = .Run("updates")
+                    }
+                    if e is .Maintenance {
+                        cmds.after(std.time.millis(3600000),.Maintenance)
+                        if state.panel != .Home || state.busy || state.session.is_some() || !retention_enabled() { return move cmds }
+                        e = .Run("--daily-retention")
+                    }
                     if e is .TrayPoll {
                         cmds.after(std.time.millis(250),.TrayPoll)
                         let id = read_tray(tray)
                         if id == 0 { return move cmds }
                         e = tray_event(mut state,id)
                     }
+                    let previous_generation = state.generation
                     let tick = e is .Tick
                     if e is .AskTimeout {
                         if state.dialog == "ask" && state.ask_seconds > 0 {
@@ -376,7 +444,27 @@ pub fn main() -> u8 {
                     else if e is .Poll {
                         if done.try_recv() is .Ok(output) {
                             state.busy = false
-                            if !state.author.pending.is_empty() {
+                            if state.checking_update {
+                                state.checking_update = false
+                                if output.code == 0 {
+                                    let stamp = local_now() catch { _ => "" }
+                                    if stamp.len() >= 10 { save_state([quoted("last_update_check",stamp[0..10].clone())]) catch { _ => () } }
+                                    state.latest = output.text
+                                    if !state.silent_update {
+                                        state.message = if state.latest.is_empty() { "Você já está na versão mais recente." } else { "Nova versão ${state.latest} disponível." }
+                                    }
+                                } else if !state.silent_update { state.message = output.text }
+                                state.silent_update = false
+                                return move cmds
+                            }
+                            if state.recovering {
+                                state.recovering = false
+                                if output.code == 0 {
+                                    state.inputs[14] = output.text
+                                    state.panel = .Transcribe
+                                    state.message = "Áudio recuperado em uma nova pasta. Originais preservados."
+                                } else { state.message = output.text }
+                            } else if !state.author.pending.is_empty() {
                                 if output.code != 0 { state.message = output.text }
                                 else if state.author.pending == "jargon" {
                                     state.author.fields[3] = output.text
@@ -406,6 +494,9 @@ pub fn main() -> u8 {
                         state.dialog = "crash"
                         state.compact = false
                     } } }
+                    if state.generation != previous_generation && state.panel == .Notes {
+                        cmds.after(std.time.millis(170),.SearchNotes(state.generation))
+                    }
                     if !state.todo.is_empty() {
                         let args = std.mem.replace(mut state.todo,Vec.new<str>())
                         if jobs.try_send(move args) is .Ok(_) {
@@ -444,7 +535,7 @@ pub fn main() -> u8 {
                     if before && !recording { state.compact = false
                         state.hidden = false
                     }
-                    if state.reopen || compact != state.compact || before != recording || (saved && state.panel == .Home) || (setup && state.panel != .Setup) {
+                    if state.reopen || (panel_on_open != state.panel && (state.panel == .Chat || state.panel == .Editor || state.panel == .Log)) || compact != state.compact || before != recording || (saved && state.panel == .Home) || (setup && state.panel != .Setup) {
                         state.reopen = true
                         cmds.quit()
                     }

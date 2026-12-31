@@ -76,6 +76,15 @@ fn preferences(d: Desk, mut v: ui.View<Event>, t: Ink) {
         if d.tab == 8 {
             v.text("name","ScribaDev v@app_version@",t.title)
             v.text("engine","Blood · whisper.cpp 1.8.2 · TinyASR opcional",t.normal)
+            v.row("updates",ui.Box { gap: 6.0 }) { mut v =>
+                v.button_styled("check","Verificar atualizações",t.btn,.Run("updates"))
+                v.button_styled("releases","Abrir versões no GitHub",t.btn,.Run("releases"))
+            }
+            v.row("login",ui.Box { gap: 6.0 }) { mut v =>
+                v.button_styled("enable","Iniciar com o sistema",t.btn,.Run("startup-on"))
+                v.button_styled("disable","Desativar início automático",t.btn,.Run("startup-off"))
+                if flavor() == .Windows { v.button_styled("link","Criar atalhos",t.btn,.Run("shortcut")) }
+            }
             v.button_styled("news","Novidades",t.btn,.Dialog("news"))
             v.button_styled("diagnose","Verificar instalação",t.btn,.Run("doctor"))
         }
@@ -172,6 +181,8 @@ fn draw(d: Desk, mut v: ui.View<Event>) {
                 v.button_styled("notes","Notas",t.btn,.Go(.Notes))
                 v.button_styled("audio","Transcrever reunião",t.btn,.Go(.Transcribe))
                 v.button_styled("hours","Apontamentos",t.btn,.Go(.Hours))
+                v.button_styled("recover","Recuperar gravação interrompida",t.btn,.Recoveries)
+                v.button_styled("retention","Simular arquivamento",t.btn,.Run("retention-preview"))
                 v.button_styled("index","Reconstruir índice",t.btn,.Run("reindex"))
                 v.button_styled("settings","Configurações",t.btn,.Go(.Settings))
                 v.button_styled("quit","Sair",t.btn,.Quit)
@@ -215,7 +226,7 @@ fn validate_layout() -> bool {
         d.theme = name.clone()
         for z in [1.0f64,1.5] {
             d.zoom = z
-            for name in ["pending","ask","tinyasr-download","crash","news","news-multiple"] {
+            for name in ["pending","recover","ask","tinyasr-download","crash","news","news-multiple"] {
                 d.dialog = name.clone()
                 let scene = ui.Scene.new<Event>(580.0,680.0)
                 let shell = ui.FakeShell {}
@@ -225,7 +236,7 @@ fn validate_layout() -> bool {
             d.dialog = ""
             for page in [Panel.Home,.Chat,.Editor,.Author,.Settings,.Notes,.Read,.People,.Log,.Services,.Setup,.Hours,.Add,.Transcribe] {
                 d.panel = page
-                let steps: u64 = if page == .People { 2 } else if page == .Hours { 4 } else if page == .Setup { 6 } else if page == .Settings { 9 } else { 1 }
+                let steps: u64 = if page == .People { 2 } else if page == .Hours { 5 } else if page == .Setup { 6 } else if page == .Settings { 9 } else { 1 }
                 for i in 0..steps {
                     if page == .People {
                         d.roster.rows = []

@@ -1,0 +1,78 @@
+namespace scriba_cli
+
+// Only stable desktop releases qualify. Keep numeric comparison independent
+// from the tag spelling so v1.5 and v1.5.0 compare equal.
+fn release_number(tag: str) -> u64 {
+    if !tag.starts_with("v") || tag.len() < 4 || tag.len() > 20 { return 0 }
+    let parts = tag[1..tag.len()].clone().split(".")
+    if parts.len() != 2 && parts.len() != 3 { return 0 }
+    let n: u64 = 0
+    for item in parts {
+        if item.is_empty() || item.len() > 6 { return 0 }
+        let component: u64 = 0
+        for i in 0..item.len() {
+            let digit = item.byte(i)
+            if digit < 48 || digit > 57 { return 0 }
+            component = component*10+(digit-48).to_u64()
+        }
+        n = n*1000000+component
+    }
+    if parts.len() == 2 { n *= 1000000 }
+    n
+}
+
+fn stable_release(data: [u8]) -> str fails { DbError } {
+    let stream = std.json.Cursor.new(data)
+    let best = ""
+    loop {
+        let .Some(item) = stream.next_elem() catch { _ => fail .Query } else { break }
+        if (item.bool_or("draft",false) catch { _ => true }) || (item.bool_or("prerelease",false) catch { _ => true }) { continue }
+        let tag = item.str_or("tag_name","") catch { _ => continue }
+        if release_number(tag) <= release_number(best) { continue }
+        let assets = item.field("assets") catch { _ => continue }
+        loop {
+            let .Some(asset) = assets.next_elem() catch { _ => break } else { break }
+            let name = asset.str_or("name","") catch { _ => "" }
+            if name.starts_with("ScribaDev-Nativo-") || name.starts_with("ScribaDev-Blood-") {
+                best = tag.clone()
+                break
+            }
+        }
+    }
+    if best.is_empty() { fail .Query }
+    best
+}
+
+fn check_release() -> str needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { DbError } {
+    let exe = if flavor() == .Windows { std.path.join(std.sys.Env.var_non_empty("SystemRoot") ?? "C:/Windows","System32/curl.exe") } else { "/usr/bin/curl" }
+    if !std.path.is_abs_in(flavor(),exe) { fail .Query }
+    let req = std.sys.command(exe)
+    req.args = ["--disable","--fail","--silent","--proto","=https","--connect-timeout","5","--max-time","15",
+        "--max-filesize","2097152","--user-agent","ScribaDev/@app_version@",
+        "https://api.github.com/repos/parallaxiserror/ScribaDev/releases?per_page=30"]
+    req.timeout_ns = 17000000000
+    let response = std.sys.run_bytes(req,2097152) catch { _ => fail .Query }
+    if response.truncated || response.timed_out || response.status != (.Code { code: 0 }) { fail .Query }
+    let tag = stable_release(response.stdout)?
+    if release_number(tag) > release_number("v@app_version@") { return tag }
+    ""
+}
+
+test "desktop update filters drafts, prereleases, plugin tags and non desktop assets" {
+    assert release_number("v1.5") == release_number("v1.5.0")
+    assert release_number("v1.10") > release_number("v1.9.99")
+    assert release_number("v1.5-beta") == 0 && release_number("v2..2") == 0
+    let feed = "[{\"tag_name\":\"v7.5\",\"draft\":true,\"assets\":[{\"name\":\"ScribaDev-Nativo-1\"}]},{\"tag_name\":\"v3.2\",\"assets\":[{\"name\":\"libtinyasr.dylib\"}]},{\"tag_name\":\"v1.6\",\"assets\":[{\"name\":\"ScribaDev-Blood-a.zip\"}]}]"
+    assert (stable_release(std.bytes.of_str(feed)) catch { _ => "" }) == "v1.6"
+}
+
+fn open_releases() needs { std.sys.Process, std.sys.Env } fails { DbError } {
+    let root = std.sys.Env.var_non_empty("SystemRoot") ?? "C:/Windows"
+    let exe = if flavor() == .Windows { std.path.join(root,"explorer.exe") } else { "/usr/bin/open" }
+    if !std.path.is_abs_in(flavor(),exe) { fail .Query }
+    let cmd = std.sys.command(exe)
+    cmd.args = ["https://github.com/parallaxiserror/ScribaDev/releases"]
+    cmd.timeout_ns = 5000000000
+    let result = std.sys.run_bytes(cmd,4096) catch { _ => fail .Query }
+    if result.timed_out || (flavor() == .Posix && result.status != (.Code { code: 0 })) { fail .Query }
+}

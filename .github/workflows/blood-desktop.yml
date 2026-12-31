@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-15]
+        os: [windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -36,6 +36,7 @@ jobs:
       - run: ctest --test-dir build/desk -C Release --output-on-failure -j 3
       - if: runner.os == 'macOS'
         name: Exercise AppKit menu dispatch on Apple Silicon
+        timeout-minutes: 2
         run: |
           test "$(uname -m)" = arm64
           build/desk/scribadev --check-tray

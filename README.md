@@ -1,6 +1,8 @@
 # ScribaDev · Desktop nativo
 
-> Na branch `port/blood`, o [desktop experimental em Blood sem Qt](docs/blood/desktop23.md) tem dois pacotes para Windows x64, um com CUDA embarcado e outro para CPU. O macOS ARM64 usa Metal integrado. Veja o [comparativo interativo entre Python, C++/Qt e Blood](docs/blood/desempenho23.html) e o [histórico do porte](docs/porte-blood.md). Os downloads abaixo correspondem à versão estável em C++ e Qt.
+> Na branch `port/blood`, o [desktop experimental em Blood r10 sem Qt](docs/blood/desktop24.md) tem dois pacotes para Windows x64, um com CUDA embarcado e outro para CPU. O macOS ARM64 usa Metal integrado. Veja o [comparativo interativo entre Python, C++/Qt e Blood](docs/blood/desempenho23.html) e o [histórico do porte](docs/porte-blood.md). Os downloads abaixo correspondem à versão estável em C++ e Qt.
+
+A [r10](docs/blood/desktop24.md) inclui transcrição ao vivo com o plugin opcional TinyASR, busca local de trechos para o chat e uma [auditoria de 376 pares de telas](docs/blood/desktop24.md#comparação-visual). Para ativar a prévia, escolha TinyASR em **Configurações → Transcrição** e marque **Transcrever ao vivo**.
 
 [**Baixar a versão v1.5**](https://github.com/parallaxiserror/ScribaDev/releases/tag/v1.5) · [Guia nativo](docs/desktop-nativo.md) · [Validação da v1.5](docs/validacao-v1.5.md) · [Testes anteriores](docs/resultado-cpp9.md) · [English](README.en.md)
 

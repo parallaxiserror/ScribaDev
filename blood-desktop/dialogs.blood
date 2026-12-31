@@ -221,44 +221,48 @@ fn dialog_view(d: Desk, mut v: ui.View<Event>, t: Ink) {
         } else if d.dialog == "pending" { pending_list(d,mut v,t) }
         else if d.dialog == "tinyasr-download" { download_details(z,mut v,t) }
         else if d.dialog == "ask" {
-            v.text("label","Reunião encerrada",t.muted)
-            v.text_box("title","Quantas pessoas, além de você, participaram?",.Fill,.Hug,t.subheading)
+            v.text_box("label","Reunião encerrada",.Fill,.Fixed(16.0*z),t.caption)
+            v.text_box("title","Quantas pessoas, além de você, participaram?",.Fill,.Fixed(42.0*z),t.subheading)
             v.text_box("hint","Conte só as outras vozes (não conte você). Isso ajuda a separar os participantes na transcrição.",.Fill,.Hug,t.muted)
             v.row("count",ui.Box { style: t.field, h: .Fixed(56.0*z), align: .Center }) { mut v =>
                 v.button_styled("less","−",t.inset,.Count(-1))
                 v.space()
-                v.text("value","${d.speakers}",t.title)
+                let size = v.style(ui.Style { font: ui.Font.sized(28.0*z,ui.FACE_BOLD) })
+                v.text("value","${d.speakers}",size)
                 v.space()
                 v.button_styled("more","+",t.inset,.Count(1))
             }
-            v.row("buttons",ui.Box { gap: 6.0*z }) { mut v =>
+            v.row("buttons",ui.Box { gap: 6.0*z, align: .Center }) { mut v =>
                 v.button_box("ok",if d.speakers > 0 { "Confirmar ${d.speakers}" } else { "Confirmar" },.Fixed(if d.speakers > 0 { 98.0*z } else { 88.0*z }),.Fixed(30.0*z),t.primary,if d.speakers > 0 { .Dialog("") } else { .Count(0) })
                 v.button_box("auto","Não sei / automático",.Fixed(144.0*z),.Fixed(32.0*z),t.btn,.AutomaticCount)
             }
             if d.speakers == 0 { v.text("invalid","0 não vale — use \"Não sei / automático\".",t.muted) }
         } else if d.dialog == "crash" {
             v.text_box("title","O ScribaDev encontrou um erro inesperado",.Fill,.Hug,t.crash_title)
-            v.text_box("hint","O app continua rodando. Se isso atrapalhou uma gravação, exporte o diagnóstico e me avise — o detalhe técnico está abaixo.",.Fill,.Fixed(32.0*z),t.normal)
-            v.scroll("detail",ui.Box { h: .Fill, style: t.console }) { mut v =>
-                v.text_box("failure",d.fault,.Fill,.Hug,t.normal)
+            v.text_box("hint","O app continua rodando. Se isso atrapalhou uma gravação, exporte o diagnóstico e me avise — o detalhe técnico está abaixo.",.Fill,.Fixed(32.0*z),t.caption)
+            let colors = pref_colors(d.theme,d.system_dark)
+            let area = v.style(ui.Style { bg: .Some(hue(colors,"code_bg")), radius: 12.0*z, border: .Some(hue(colors,"border")), border_w: z, pad: ui.Insets.xy(16.0*z,11.0*z) })
+            let mono = v.style(ui.Style { font: ui.Font.sized(12.0*z,ui.FACE_MONO), color: .Some(hue(colors,"text")) })
+            v.scroll("detail",ui.Box { h: .Fill, style: area }) { mut v =>
+                v.text_box("failure",d.fault,.Fill,.Hug,mono)
                 if !d.fault_status.is_empty() { v.text_box("status",d.fault_status,.Fill,.Hug,t.h) }
             }
             let narrow = v.width() < 570.0*d.zoom.to_f32()
             if narrow {
                 v.row("local",ui.Box { gap: 6.0*z }) { mut v =>
-                    v.button_styled("copy","Copiar erro",t.btn,.CopyFault)
-                    v.button_styled("log","Abrir log",t.btn,.Go(.Log))
+                    v.button_box("copy","Copiar erro",.Fixed(92.0*z),.Fixed(32.0*z),t.btn,.CopyFault)
+                    v.button_box("log","Abrir log",.Fixed(74.0*z),.Fixed(32.0*z),t.btn,.Go(.Log))
                 }
             }
-            v.row("actions",ui.Box { gap: 6.0*z }) { mut v =>
+            v.row("actions",ui.Box { gap: 6.0*z, h: .Fixed(32.0*z), align: .Center }) { mut v =>
                 v.space()
                 if !narrow {
-                    v.button_styled("copy","Copiar erro",t.btn,.CopyFault)
-                    v.button_styled("log","Abrir log",t.btn,.Go(.Log))
+                    v.button_box("copy","Copiar erro",.Fixed(92.0*z),.Fixed(32.0*z),t.btn,.CopyFault)
+                    v.button_box("log","Abrir log",.Fixed(74.0*z),.Fixed(32.0*z),t.btn,.Go(.Log))
                 }
-                v.button_styled("export","Exportar diagnóstico",t.btn,.Run("fault-export"))
-                v.button_styled("report","Reportar no GitHub",t.primary,.Run("fault-report"))
-                v.button_styled("ok","Fechar",t.btn,.Dialog(""))
+                v.button_box("export","Exportar diagnóstico",.Fixed(143.0*z),.Fixed(32.0*z),t.btn,.Run("fault-export"))
+                v.button_box("report","Reportar no GitHub",.Fixed(143.0*z),.Fixed(30.0*z),t.primary,.Run("fault-report"))
+                v.button_box("ok","Fechar",.Fixed(70.0*z),.Fixed(32.0*z),t.btn,.Dialog(""))
             }
         } else {
             news_view(d,mut v,t)

@@ -82,9 +82,14 @@ fn draw(d: Desk, mut v: ui.View<Event>) {
         return
     }
     if d.panel == .People && d.roster.rows.is_empty() {
+        let z = d.zoom.to_f32()
+        let center = v.style(ui.Style { text_align: .Some(.Center), font: ui.Font.aligned(12.0*z,ui.FACE_BOLD,.Center), color: .Some(ui.Color.from_rgb(0xffffff,1.0)) })
         v.col("empty",ui.Box { style: t.root, h: .Fill, gap: 6.0*d.zoom.to_f32() }) { mut v =>
-            v.text("info","Esta reunião não tem vozes separadas para rotular.",t.normal)
-            v.button_box("close","Fechar",.Fill,.Fixed(30.0*d.zoom.to_f32()),t.primary,.Go(.Read))
+            v.text_box("info","Esta reunião não tem vozes separadas para rotular.",.Fill,.Fixed(16.0*z),t.muted)
+            v.row("close",ui.Box { h: .Fixed(30.0*z), style: t.primary, align: .Center }) { mut v =>
+                v.on_click(.Go(.Read))
+                v.text_box("label","Fechar",.Fill,.Hug,center)
+            }
             v.key(.Escape,ui.Mods {},.Go(.Read))
         }
         return
@@ -243,24 +248,35 @@ fn sample_recording() -> Session {
     Session { driver, folder: "", start: 0, stamp: "", mic, loopback }
 }
 
+fn example_voices() -> Vec<Label> {
+    let rows = Vec.new<Label>()
+    for person in ["Ana","Tomás","Participante 3","Participante 4"] {
+        let saved = !person.starts_with("Participante")
+        let current = if saved { person.clone() } else if person.ends_with("3") { "Mário" } else { "" }
+        rows.push(Label { old: person.clone(), current, confirmed: saved, raw: "" })
+    }
+    rows
+}
+
 fn render_gallery(root: str, zoomed: bool, filter: str) -> bool needs { ui.WindowHost, std.sys.Fs } {
     if !valid_dir(root) { return false }
     let rendered = false
     for theme in ["claude","light","vscode","sublime"] {
-        let d = example()
-        d.theme = theme.clone()
-        d.news = news_example()
-        if zoomed { d.zoom = 1.5 }
-        let cfg = toml.parse("") catch { _ => return false }
-        read_fields(mut d,cfg)
-        d.setup.detail = "8 núcleos · 16 GB RAM · cpu"
-        d.setup.model = "medium"
-        d.setup.voices = true
-        d.inputs[10] = "large-v3-turbo"
-        d.inputs[11] = "pt"
         let dir = std.path.join(root,theme)
         if !valid_dir(dir) { std.sys.Fs.create_dir(dir) catch { _ => { if !valid_dir(dir) { return false } } } }
         for i in 0..47u64 {
+            // Each window starts with the same settings, independent of the order of capture.
+            let d = example()
+            d.theme = theme.clone()
+            d.news = news_example()
+            if zoomed { d.zoom = 1.5 }
+            let cfg = toml.parse("") catch { _ => return false }
+            read_fields(mut d,cfg)
+            d.setup.detail = "8 núcleos · 16 GB RAM · cpu"
+            d.setup.model = "medium"
+            d.setup.voices = true
+            d.inputs[10] = "large-v3-turbo"
+            d.inputs[11] = "pt"
             let name = "home"
             let w: u64 = 580
             let h: u64 = 680
@@ -275,7 +291,6 @@ fn render_gallery(root: str, zoomed: bool, filter: str) -> bool needs { ui.Windo
                 w = if zoomed { [516u64,516,1020,900,900,900,501,684][i-39] } else { [344u64,344,680,600,600,660,334,456][i-39] }
                 h = if zoomed { [386u64,386,660,1020,1020,800,66,540][i-39] } else { [257u64,257,440,680,680,560,44,376][i-39] }
             } else if i >= 34 {
-                d.board = example().board
                 d.panel = .Home
                 d.hours = false
                 d.monitor.current.name = "Teams"
@@ -293,7 +308,7 @@ fn render_gallery(root: str, zoomed: bool, filter: str) -> bool needs { ui.Windo
                 d.panel = .People
                 name = if i == 32 { "voices-edited" } else { "voices-empty" }
                 if i == 32 {
-                    d.roster.rows = d.roster.rows.slice(0,3)
+                    d.roster.rows = example_voices().slice(0,3)
                     d.roster.rows[2].confirmed = true
                     w = 436
                     h = 298
@@ -308,9 +323,9 @@ fn render_gallery(root: str, zoomed: bool, filter: str) -> bool needs { ui.Windo
                 d.has_transcript = i != 31
                 d.chat_cleared = i == 29
                 d.full_chat = i == 30 || i == 29
-                d.history = if i == 31 { [] } else { ["Qual é o prazo?","A entrega está prevista para **março**."] }
+                d.history = if i == 31 || d.chat_cleared { [] } else { ["Qual é o prazo?","A entrega está prevista para **março**."] }
                 d.content = if i == 31 { "Resumo" } else { "Resumo\n## Transcrição completa\nFala" }
-                if d.full_chat { d.history.push("")
+                if d.full_chat && !d.chat_cleared { d.history.push("")
                     d.history.push("### Próximas ações\n\n- Revisar a proposta\n- Confirmar o orçamento")
                 }
                 w = 640
@@ -351,11 +366,7 @@ fn render_gallery(root: str, zoomed: bool, filter: str) -> bool needs { ui.Windo
                 name = "voices"
                 w = 436
                 h = 338
-                for person in ["Ana","Tomás","Participante 3","Participante 4"] {
-                    let saved = !person.starts_with("Participante")
-                    let current = if saved { person.clone() } else if person.ends_with("3") { "Mário" } else { "" }
-                    d.roster.rows.push(Label { old: person.clone(), current, confirmed: saved, raw: "" })
-                }
+                d.roster.rows = example_voices()
             } else if i >= 5 && i < 14 { d.panel = .Settings
                 d.tab = i-5
                 name = "settings-${d.tab}"

@@ -42,9 +42,9 @@ fn chat_view(d: Desk, mut v: ui.View<Event>, t: Ink) {
     v.scroll("history",ui.Box { h: .Fill, gap: 8.0*z, style: area }) { mut v =>
         let intro = if d.has_transcript { "Pergunte sobre esta reunião. Por padrão respondo pelo resumo (rápido). Para detalhes que só aparecem na fala, ligue \"buscar na transcrição\" acima — eu vasculho a transcrição inteira e uso só os trechos relevantes." }
             else { "Pergunte sobre esta reunião (esta nota não tem transcrição salva; uso o resumo)." }
-        chat_bubble(mut v,t,z,0,intro,false,incoming)
-        if d.chat_cleared {
-            v.text_box("cleared","Contexto limpo — a conversa recomeça do zero.",.Fill,.Hug,t.caption)
+        if !d.chat_cleared { chat_bubble(mut v,t,z,0,intro,false,incoming) }
+        else {
+            v.text_box("cleared","Contexto limpo — a conversa recomeça do zero. O resumo e a busca na transcrição seguem disponíveis.",.Fill,.Hug,t.caption)
         }
         for i in 0..d.history.len() {
             let user = i%2 == 0
@@ -52,9 +52,19 @@ fn chat_view(d: Desk, mut v: ui.View<Event>, t: Ink) {
         }
         if d.chat_pending { chat_bubble(mut v,t,z,d.history.len()+1,d.question,true,outgoing) }
     }
+    if d.history.len() >= 12 {
+        v.text_box("cost","A conversa já tem ${d.history.len()/2} perguntas. Use /clear para reduzir o contexto das próximas respostas.",.Fill,.Hug,t.muted)
+    }
+    let colors = pref_colors(d.theme,d.system_dark)
+    let toggle = v.style(ui.Style { bg: .Some(hue(colors,if d.full_chat { "accent" } else { "border" })), radius: 10.0*z, pad: ui.Insets.xy(5.0*z,3.0*z) })
+    let dot = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff,1.0)),radius: 7.0*z })
     v.row("mode",ui.Box { gap: 6.0*z, align: .Center, h: .Fixed(22.0*z) }) { mut v =>
         if d.has_transcript {
-            v.button_box("mode",if d.full_chat { "●" } else { "○" },.Fixed(40.0*z),.Fixed(20.0*z),if d.full_chat { t.primary } else { t.btn },.ChatMode)
+            v.row("mode",ui.Box { w: .Fixed(40.0*z), h: .Fixed(20.0*z), align: .Center, style: toggle }) { mut v =>
+                v.on_click(.ChatMode)
+                if d.full_chat { v.space() }
+                v.spacer_styled("knob",.Fixed(14.0*z),.Fixed(14.0*z),dot)
+            }
             v.text("help",if v.width() < 440.0*z { "buscar na transcrição" } else { "buscar na transcrição (mais preciso; +1 chamada)" },t.muted)
             v.on_click(.ChatMode)
         }
@@ -68,6 +78,45 @@ fn chat_view(d: Desk, mut v: ui.View<Event>, t: Ink) {
         v.button_box("ask",if d.chat_pending { "Aguarde…" } else { "Perguntar" },.Fixed(88.0*z),.Fixed(30.0*z),t.primary,.Run("chat"))
     }
     v.key(.Escape,ui.Mods {},.Go(.Read))
+}
+
+fn chat_context(history: Vec<str>, question: str) -> str {
+    if history.len() < 2 { return question.clone() }
+    let first = history.len()-history.len()%2
+    let end = first
+    let budget = 262144u64
+    while first >= 2 && end-first < 100 {
+        let cost = history[first-2].len()+history[first-1].len()
+        if cost > budget { break }
+        budget -= cost
+        first -= 2
+    }
+    let out = ""
+    while first < end {
+        out.push("Pergunta anterior: ${history[first]}\nResposta: ${history[first+1]}\n\n")
+        first += 2
+    }
+    out.push("Pergunta atual: $question")
+    out
+}
+
+fn clear_conversation(mut d: Desk) {
+    d.history = []
+    d.chat_cleared = true
+    d.question = ""
+    d.reply = ""
+    d.inputs[15] = ""
+}
+
+test "conversation history is local to the meeting and clear resets context" {
+    let d = fresh()
+    d.history = ["Qual era o prazo?", "Março", "Quem entrega?", "Ana"]
+    let message = chat_context(d.history,"E se atrasar?")
+    assert message.contains("Março") && message.contains("Ana") && message.ends_with("E se atrasar?")
+    d.inputs[15] = "/clear"
+    clear_conversation(mut d)
+    assert d.inputs[15].is_empty() && d.chat_cleared && d.history.is_empty()
+    assert chat_context(d.history,"Nova") == "Nova"
 }
 
 fn question_source(text: str, summary_only: bool) -> str {

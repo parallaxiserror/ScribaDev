@@ -53,6 +53,10 @@ fn live_partial(mut rows: Vec<LiveRow>, path: str, who: str) needs { std.sys.Fs 
     let start = item.f64_or("start",-1.0) catch { _ => return }
     let text = item.str_or("text","") catch { _ => return }
     if !(start >= 0.0 && start <= 10000000000.0) || text.trim().is_empty() { return }
+    // Ignore a stale snapshot while a reader has the previous file open.
+    for row in rows {
+        if row.who == who && !row.partial && row.start >= start { return }
+    }
     rows.push(LiveRow { start, text: text.trim(), who: who.clone(), partial: true })
 }
 

@@ -3,10 +3,38 @@ on:
   workflow_dispatch:
   push:
     branches: [port/blood]
-    paths: ['blood/**', 'blood-cli/**', 'blood-desktop/**', 'tools/package-blood.sh', 'tools/check-appkit.blood', '.github/workflows/blood-apple-cross.yml']
+    paths: ['blood/**', 'blood-cli/**', 'blood-desktop/**', 'tools/package-blood.sh', 'tools/check-appkit.blood', 'tools/test-blood-tiny-live.ps1', 'tools/test-qt-tiny-live.ps1', 'native/speech.cpp', 'native/tiny_engine.hpp', 'native/live_preview.hpp', 'tests/fixtures/reuniao_exemplo/mic.wav', '.github/workflows/blood-apple-cross.yml']
 permissions:
   contents: read
 jobs:
+  qt-live:
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build Qt Live test tools without packaging Intel binaries
+        run: |
+          cmake -P tools/qt-sdk.cmake
+          cmake -P tools/speech_archives.cmake
+          cmake -S native -B build/qt-live -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$PWD/build/qt/6.11.3/macos" -DBUILD_TESTING=ON \
+            -DSCRIBA_METAL=OFF -DSCRIBA_DIARIZATION=OFF -DSCRIBA_BLOOD=OFF
+          cmake --build build/qt-live --target scribadev scriba_desktop check-tiny-session --parallel 4
+      - name: Exercise growing WAV files with the universal plugin on Qt
+        run: |
+          set -euo pipefail
+          payload="$RUNNER_TEMP/tiny-live-payload"
+          mkdir -p "$payload"
+          origin=https://github.com/parallaxiserror/ScribaDev/releases/download/tinyasr-api10-r1
+          for asset in libtinyasr.dylib en-es-it-pt.tzf.qz silero_vad.onnx.qz tinylid.bin.qz LICENSE silero.LICENSE; do
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              --connect-timeout 15 --max-time 120 --retry 3 "$origin/$asset" -o "$payload/$asset"
+          done
+          export DYLD_FRAMEWORK_PATH="$PWD/build/qt/6.11.3/macos/lib"
+          pwsh -NoProfile -NonInteractive -File tools/test-qt-tiny-live.ps1 \
+            -Exe build/qt-live/scribadev -WorkerExe build/qt-live/check-tiny-session -Payload "$payload"
   objects:
     runs-on: windows-latest
     timeout-minutes: 15
@@ -34,27 +62,33 @@ jobs:
               if ($LASTEXITCODE) {throw $_.Name}
           } -ThrottleLimit 3
           if ((Get-ChildItem build/objects/*.o).Count -ne $shards.Count) {throw 'Missing ARM64 object'}
-      - name: Compile a temporary AppKit menu test for the Intel host
+      - name: Compile temporary AppKit and full CLI tests for the Intel host
         shell: pwsh
         run: |
           $env:PATH="$(Get-Content build/blood-bin.txt);$env:PATH"
           $test=New-Item -ItemType Directory build/appkit-test
           Get-ChildItem build/emit/src/* -File -Exclude main.blood | Copy-Item -Destination $test
           Copy-Item tools/check-appkit.blood "$test/main.blood"
-          Push-Location $test
-          blood build scriba_cli.main --offline --emit ir --target x86_64-apple-darwin -o ../appkit-ir
-          if ($LASTEXITCODE) {exit 1}
-          Pop-Location
-          $out=New-Item -ItemType Directory build/objects/appkit-test
           $clang=(Get-Command clang.exe).Source
-          $shards=Get-ChildItem build/appkit-ir/*.ll
-          if (!$shards.Count) {throw 'No AppKit test IR'}
-          $shards | ForEach-Object -Parallel {
-              $dest=Join-Path ($using:out).FullName ($_.BaseName+'.o')
-              & $using:clang -Wno-override-module -target x86_64-apple-macos14.2 -c $_.FullName -o $dest
-              if ($LASTEXITCODE) {throw $_.Name}
-          } -ThrottleLimit 3
-          if ((Get-ChildItem build/objects/appkit-test/*.o).Count -ne $shards.Count) {throw 'Missing test object'}
+          # Keep both Intel programs separate from the ARM64 object glob.
+          foreach ($name in 'appkit-test','tiny-live-test') {
+              $source=if ($name -eq 'appkit-test') { $test.FullName } else { 'build/emit/src' }
+              $ir=Join-Path $PWD "build/$name-ir"
+              Push-Location $source
+              try {
+                  blood build scriba_cli.main --offline --emit ir --target x86_64-apple-darwin -o $ir
+                  if ($LASTEXITCODE) {throw "Blood failed for $name"}
+              } finally { Pop-Location }
+              $out=New-Item -ItemType Directory "build/objects/$name"
+              $shards=Get-ChildItem "$ir/*.ll"
+              if (!$shards.Count) {throw "No IR for $name"}
+              $shards | ForEach-Object -Parallel {
+                  $dest=Join-Path ($using:out).FullName ($_.BaseName+'.o')
+                  & $using:clang -Wno-override-module -target x86_64-apple-macos14.2 -c $_.FullName -o $dest
+                  if ($LASTEXITCODE) {throw $_.Name}
+              } -ThrottleLimit 3
+              if ((Get-ChildItem "$out/*.o").Count -ne $shards.Count) {throw "Missing $name objects"}
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: apple-objects
@@ -100,14 +134,32 @@ jobs:
         timeout-minutes: 3
         run: |
           test "$(uname -m)" = x86_64
-          # Only the test entry point runs here. No Intel executable is packaged.
           hosts=()
           while IFS= read -r -d '' file; do hosts+=("$file"); done < <(find build/objects/native -type f \( -name '*.m' -o -name '*.c' \) -print0)
-          xcrun clang -target x86_64-apple-macos14.2 -std=c2x -fobjc-arc -O2 \
-            "${hosts[@]}" build/objects/appkit-test/*.o -o "$RUNNER_TEMP/check-appkit" -lm -lobjc \
-            -framework Foundation -framework AppKit -framework Metal -framework QuartzCore \
-            -framework CoreText -framework CoreGraphics -framework ImageIO -framework Carbon \
-            -framework UniformTypeIdentifiers -framework CoreVideo -framework IOSurface \
-            -framework ApplicationServices -framework Security -framework IOKit -framework CoreFoundation
-          "$RUNNER_TEMP/check-appkit"
+          # Neither Intel executable leaves the temporary runner directory.
+          for name in appkit-test tiny-live-test; do
+            xcrun clang -target x86_64-apple-macos14.2 -std=c2x -fobjc-arc -O2 \
+              "${hosts[@]}" build/objects/"$name"/*.o -o "$RUNNER_TEMP/$name" -lm -lobjc -lsqlite3 \
+              -framework Foundation -framework AppKit -framework Metal -framework QuartzCore \
+              -framework CoreText -framework CoreGraphics -framework ImageIO -framework Carbon \
+              -framework UniformTypeIdentifiers -framework CoreVideo -framework IOSurface \
+              -framework ApplicationServices -framework Security -framework IOKit -framework CoreFoundation
+          done
+          "$RUNNER_TEMP/appkit-test"
           echo "AppKit menu dispatch passed on Intel for all recording and time tracking states." >> "$GITHUB_STEP_SUMMARY"
+      - name: Exercise TinyASR Live and TinyLID with the real universal plugin
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          payload="$RUNNER_TEMP/tiny-live-payload"
+          mkdir -p "$payload"
+          origin=https://github.com/parallaxiserror/ScribaDev/releases/download/tinyasr-api10-r1
+          for asset in libtinyasr.dylib en-es-it-pt.tzf.qz silero_vad.onnx.qz tinylid.bin.qz LICENSE silero.LICENSE; do
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              --connect-timeout 15 --max-time 120 --retry 3 "$origin/$asset" -o "$payload/$asset"
+          done
+          # components --from checks pinned sizes and hashes before loading the library.
+          pwsh -NoProfile -NonInteractive -File tools/test-blood-tiny-live.ps1 \
+            -Exe "$RUNNER_TEMP/tiny-live-test" -Payload "$payload"
+          lipo "$payload/libtinyasr.dylib" -verify_arch x86_64 arm64
+          echo "TinyASR Live passed on macOS Intel with the universal plugin, pt and TinyLID auto, two tracks, revised partials and final drain. Apple Silicon runtime remains a separate test." >> "$GITHUB_STEP_SUMMARY"

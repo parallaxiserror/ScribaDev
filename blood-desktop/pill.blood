@@ -20,14 +20,20 @@ fn pill(d: Desk, mut v: ui.View<Event>, t: Ink, active: bool) {
 
 fn pill_buttons(d: Desk, mut v: ui.View<Event>, t: Ink, active: bool) {
     let z = d.zoom.to_f32()
-    let icon = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0,0.0)), pad: ui.Insets.zero(), font: ui.Font.sized(15.0*z,0) })
+    let values = pref_colors(d.theme,d.system_dark)
+    let lamp = v.style(ui.Style { bg: .Some(hue(values,if d.busy && !active { "warn" } else { "rec" })), radius: 6.0*z })
+    let icon = v.style(ui.Style { color: .Some(hue(values,"muted")), bg: .Some(ui.Color.from_rgb(0,0.0)), pad: ui.Insets.zero(), font: ui.Font.sized(15.0*z,0) })
     v.row("pill",ui.Box { h: .Fixed(44.0*z), w: .Fill, style: t.pill, gap: 4.0*z, align: .Center }) { mut v =>
         v.key(.Hotkey(1),ui.Mods {},.Record)
         v.key(.Hotkey(2),ui.Mods {},.Restart)
         v.key(.Hotkey(3),ui.Mods {},.Shot)
         v.key(.Escape,ui.Mods {},.Compact)
+        if active || d.busy || !d.message.is_empty() {
+            v.spacer("lead",.Fixed(0.1*z),.Hug)
+            v.spacer_styled("lamp",.Fixed(12.0*z),.Fixed(12.0*z),lamp)
+            v.spacer("gap",.Fixed(8.0*z),.Hug)
+        }
         if active {
-            v.text("red","●",t.error)
             v.text("timer","${two(d.timer/60)}:${two(d.timer%60)}",t.subheading)
             v.space()
             v.button_box("minus","−",.Fixed(22.0*z),.Fixed(30.0*z),icon,.Count(-1))
@@ -37,11 +43,9 @@ fn pill_buttons(d: Desk, mut v: ui.View<Event>, t: Ink, active: bool) {
             v.button_box("split","✂",.Fixed(28.0*z),.Fixed(30.0*z),icon,.Restart)
             v.button_box("stop","□",.Fixed(28.0*z),.Fixed(30.0*z),icon,.Record)
         } else if !d.message.is_empty() && !d.busy {
-            v.text("notice","●",t.error)
             v.text("message",d.message,t.subheading)
             v.space()
         } else if d.busy {
-            v.text("busy","●",t.warning)
             v.text("job","Transcrevendo…",t.subheading)
             v.space()
         } else {
@@ -51,6 +55,6 @@ fn pill_buttons(d: Desk, mut v: ui.View<Event>, t: Ink, active: bool) {
             v.on_click(.Record)
             v.space()
         }
-        v.button_box("expand","×",.Fixed(26.0*z),.Fixed(30.0*z),icon,.Compact)
+        v.button_box("expand","↗",.Fixed(26.0*z),.Fixed(30.0*z),icon,.Compact)
     }
 }

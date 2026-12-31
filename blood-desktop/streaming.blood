@@ -66,7 +66,7 @@ fn next_audio(path: str, compact: bool, flush: bool, mut cursor: StreamCursor, m
     data.slice(0,count)
 }
 
-fn live_infer(b: Backend, ctx: u64, m: Compact, api: TinyLiveApi, s: Speech, mut cursor: StreamCursor,
+fn live_infer(engine: Option<Backend>, ctx: u64, m: Compact, api: TinyLiveApi, s: Speech, mut cursor: StreamCursor,
               path: str, who: str, mut lines: Timeline, flush: bool) -> bool
     needs { Decoder, Tiny, std.Unsafe, std.sys.Fs } fails { SpeechError } {
     if !exists(path) { return false }
@@ -87,6 +87,7 @@ fn live_infer(b: Backend, ctx: u64, m: Compact, api: TinyLiveApi, s: Speech, mut
         break
     } }
     if !voiced { return true }
+    let .Some(b) = engine else { fail .Engine }
     let n = Decoder.infer(b.infer,ctx,pcm,pcm.len().to_i32(),s.threads,1,
         terminated(s.language),terminated(s.prompt),terminated(s.vad),s.threshold,s.silence)
     if n < 0 { fail .Infer }
@@ -121,18 +122,19 @@ fn stream_preview(folder: str, test_model: str)
     let s = speech_settings(args)?
     if s.cloud || s.model.is_empty() { fail .Model }
     s.threads = if s.threads > 0 { std.num.min(s.threads,3) } else { 2 }
-    let b = speech_backend(s)?
-    defer { let _ = Library.unload(b.lib) }
-    let m = if s.compact { load_tiny(s,b.cores)? } else { Compact {} }
+    // Live reads PCM directly. TinyASR does not need the Whisper library or its GPU backends.
+    let engine: Option<Backend> = if s.compact { .None } else { .Some(speech_backend(s)?) }
+    defer { if engine is .Some(b) { let _ = Library.unload(b.lib) } }
+    let m = if s.compact { load_tiny(s,s.threads)? } else { Compact {} }
     defer { close_tiny(m) }
     let api = if s.compact { tiny_live_api(m)? } else { TinyLiveApi {} }
     let ctx: u64 = 0
-    if !s.compact {
+    if engine is .Some(b) {
         if b.available != "cpu" && (s.device == "auto" || s.device == b.available) { ctx = Decoder.open(b.open,terminated(s.model),1) }
         if ctx == 0 { ctx = Decoder.open(b.open,terminated(s.model),0) }
         if ctx == 0 { fail .Infer }
     }
-    defer { if ctx != 0 { Decoder.close(b.close,ctx) } }
+    defer { if engine is .Some(b) { Decoder.close(b.close,ctx) } }
     let snapshots = [std.path.join(folder,"mic.live.partial.json"),std.path.join(folder,"loopback.live.partial.json")]
     for path in snapshots { if exists(path) { fail .Save } }
     let a = std.sys.Fs.open(std.path.join(folder,"mic.live.jsonl"),.ReadWriteCreateNew) catch { _ => fail .Save }
@@ -166,21 +168,24 @@ fn stream_preview(folder: str, test_model: str)
             if finished[i] { continue }
             let lines = Timeline {}
             let path = std.path.join(folder,"${names[i]}.wav")
-            let more = live_infer(b,ctx,m,api,s,mut tracks[i],path,if i == 0 { "Eu" } else { "Participantes" },mut lines,stopping || testing)?
+            let more = live_infer(engine,ctx,m,api,s,mut tracks[i],path,if i == 0 { "Eu" } else { "Participantes" },mut lines,stopping || testing)?
             if more { worked = true }
             else if stopping || testing { finished[i] = true }
             // Retire the old hypothesis before appending its confirmed text.
             if !tracks[i].tiny.published.is_empty() && (!lines.turns.is_empty() || tracks[i].tiny.partial.is_empty()) {
-                std.sys.Fs.remove(snapshots[i]) catch { _ => fail .Save }
-                tracks[i].tiny.published = ""
+                // A Windows reader can briefly prevent replacement. Committed rows
+                // must still be written. Retry on the next pass and on shutdown.
+                if (try std.sys.Fs.remove(snapshots[i])).is_ok() || !exists(snapshots[i]) {
+                    tracks[i].tiny.published = ""
+                }
             }
             for t in lines.turns {
                 let bytes = std.bytes.of_str("${std.json.encode(t)}\n")
                 if i == 0 { std.sys.Fs.write_all(a,bytes) catch { _ => fail .Save } }
                 else { std.sys.Fs.write_all(z,bytes) catch { _ => fail .Save } }
             }
-            if tracks[i].tiny.partial != tracks[i].tiny.published {
-                store_text(snapshots[i],tracks[i].tiny.partial) catch { _ => fail .Save }
+            if !stopping && !testing && !tracks[i].tiny.partial.is_empty() && tracks[i].tiny.partial != tracks[i].tiny.published {
+                store_text(snapshots[i],tracks[i].tiny.partial) catch { _ => continue }
                 let copy = tracks[i].tiny.partial.clone()
                 tracks[i].tiny.published = copy
             }

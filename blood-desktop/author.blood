@@ -132,16 +132,16 @@ fn author_screen(d: Desk, mut v: ui.View<Event>, t: Ink) {
         }
         v.field("jargon","termos que aparecem nas suas calls (a transcrição aprende com eles)",a.fields[3],
             ui.FieldSpec { style: t.input_area, h: .Fixed(48.0*z) }) { move s => Event.AuthorField(3,move s) }
-        v.text_box("required","O que não pode faltar na ata",.Fill,.Fixed(16.0*z),t.normal)
+        v.text_box("required","O que não pode faltar na ata",.Fill,.Fixed(15.0*z),t.normal)
         v.field("needs","ex.: ações com responsável e prazo, riscos, decisões",a.fields[4],
             ui.FieldSpec { style: t.input_area, h: .Fixed(48.0*z) }) { move s => Event.AuthorField(4,move s) }
         if show_hours {
-            v.col("notice",ui.Box { style: t.alert, min_h: if compact { 48.0*z } else { 88.0*z }, gap: 2.0*z }) { mut v =>
+            v.col("notice",ui.Box { style: t.alert, min_h: if compact { 47.0*z } else { 88.0*z }, gap: if compact { 0.0 } else { 2.0*z } }) { mut v =>
                 v.text("new","Novo: apontamento de horas (opcional)",t.notice)
                 if !compact {
                     v.text_box("why","Reuniões processadas viram sugestões de apontamento (cliente, horários, descrição), com entrada manual e exportação Excel. Ative para criar o banco local timesheet.db.",.Fill,.Hug,t.caption)
                 }
-                v.button_box("hours",if a.hours { "☑  Ativar o apontamento de horas ao aplicar" } else { "☐  Ativar o apontamento de horas ao aplicar" },.Hug,.Fixed(20.0*z),t.flat,.AuthorAction("hours"))
+                v.button_box("hours",if a.hours { "☑  Ativar o apontamento de horas ao aplicar" } else { "☐  Ativar o apontamento de horas ao aplicar" },.Hug,.Fixed(19.0*z),t.flat,.AuthorAction("hours"))
             }
         }
         v.row("actions",ui.Box { gap: 6.0*z, align: .Center, h: .Fixed(32.0*z) }) { mut v =>

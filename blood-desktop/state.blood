@@ -355,11 +355,8 @@ fn handle(mut d: Desk, move e: Event) needs { Screen, Voices, Power, Tiny, Libra
         }
         .ChatMode => { d.full_chat = !d.full_chat }
         .ClearChat => {
-            if !d.chat_pending { d.history = []
-                d.chat_cleared = true
-                d.reply = ""
-                d.inputs[15] = ""
-            }
+            if !d.chat_pending { clear_conversation(mut d) }
+            return
         }
         .Ask(i) => {
             if i >= d.board.rows.len() || d.chat_pending { return }
@@ -781,9 +778,14 @@ fn handle(mut d: Desk, move e: Event) needs { Screen, Voices, Power, Tiny, Libra
                         return
                     }
                     d.question = d.inputs[15].trim()
+                    if std.text.lower(d.question) == "/clear" {
+                        d.todo = []
+                        clear_conversation(mut d)
+                        return
+                    }
                     if !d.full_chat { d.todo[0] = "chat-summary" }
                     d.chat_pending = true
-                    d.todo.push(d.inputs[15].clone())
+                    d.todo.push(chat_context(d.history,d.question))
                 }
                 return
             }

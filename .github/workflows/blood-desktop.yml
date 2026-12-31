@@ -50,7 +50,7 @@ jobs:
       - if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $options = if ('${{ matrix.edition }}' -eq 'CUDA') { @('-DSCRIBA_CUDA=ON', "-DSCRIBA_CUDA_DIR=$PWD/build/accelerator/cuda") } else { @('-DSCRIBA_CUDA=OFF') }
+          [string[]]$options = if ('${{ matrix.edition }}' -eq 'CUDA') { @('-DSCRIBA_CUDA=ON', "-DSCRIBA_CUDA_DIR=$PWD/build/accelerator/cuda") } else { @('-DSCRIBA_CUDA=OFF') }
           cmake -S blood-desktop -B build/desk -G Ninja -DCMAKE_BUILD_TYPE=Release -DSCRIBA_DIARIZATION=ON -DSCRIBA_DIARIZATION_TEST=ON -DSCRIBA_WHISPER_TEST_DIR=build/speech @options
       - if: runner.os == 'macOS'
         run: cmake -S blood-desktop -B build/desk -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=14.2 -DSCRIBA_METAL=ON -DSCRIBA_DIARIZATION=ON -DSCRIBA_DIARIZATION_TEST=ON -DSCRIBA_WHISPER_TEST_DIR=build/speech

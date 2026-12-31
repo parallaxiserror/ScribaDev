@@ -1,0 +1,108 @@
+namespace scriba_cli
+
+struct LogItem { severity: u64, text: str, date: str = "", time: str = "" }
+struct LogBook {
+    rows: Vec<LogItem> = []
+    minimum: u64 = 0
+    auto: bool = true
+    date: str = ""
+    time: str = ""
+}
+
+fn log_item(line: str) -> Option<LogItem> {
+    if line.len() < 21 || line.byte(13) != 58 || line.byte(16) != 58 || (line.byte(4) != 45 && line.byte(2) != 47) { return .None }
+    for i in 0..19 { if line.byte(i) >= 128 { return .None } }
+    let date = if line.byte(4) == 45 { "${line[8..10]}/${line[5..7]}/${line[0..4]}" } else { line[0..10].clone() }
+    let words = std.text.lower(line[19..line.len()].trim().replace("\t"," ")).split(" ")
+    let level = 0u64
+    for w in words {
+        if w.is_empty() || w.starts_with(".") || w.starts_with(",") { continue }
+        if w == "warning" || w == "warn" { level = 1 }
+        if w == "error" || w == "critical" { level = 2 }
+        break
+    }
+    .Some(LogItem { text: line.clone(), severity: level, date, time: line[11..16].clone() })
+}
+
+fn parse_log(data: str) -> Vec<LogItem> {
+    let rows: Vec<LogItem> = []
+    let lines = data.lines()
+    let first = if lines.len() > 6000 { lines.len()-6000 } else { 0 }
+    for i in first..lines.len() {
+        if log_item(lines[i]) is .Some(entry) { rows.push(move entry) }
+        else if rows.is_empty() { rows.push(LogItem { severity: 0, text: lines[i].clone() }) }
+        else { rows[rows.len()-1].text.push("\n${lines[i]}") }
+    }
+    rows
+}
+
+fn load_log(file: str) -> Vec<LogItem> needs { std.sys.Fs } fails { DbError } {
+    if !exists(file) { return parse_log("(sem log ainda — aparece após a primeira execução)") }
+    let st = std.sys.Fs.lstat(file) catch { _ => fail .Query }
+    if st.kind != .File { fail .Query }
+    if st.len == 0 { return parse_log("(log vazio)") }
+    let fd = std.sys.Fs.open(file,.Read) catch { _ => fail .Query }
+    defer { std.sys.Fs.close(move fd) catch { _ => () } }
+    let count = std.num.min(st.len,8388608)
+    let bytes = std.sys.Fs.read_exact_at(fd,st.len-count,count) catch { _ => fail .Query }
+    let pos: u64 = 0
+    if st.len > count {
+        while pos < count && bytes[pos] != 10 { pos += 1 }
+    }
+    let text = std.text.from_utf8_slice(bytes[pos..count]) catch { _ => fail .Query }
+    parse_log(text)
+}
+
+fn log_matches(row: LogItem, book: LogBook, term: str) -> bool {
+    row.severity >= book.minimum && (book.date.is_empty() || row.date == book.date) &&
+        (book.time.is_empty() || row.time >= book.time) && (term.is_empty() || std.text.lower(row.text).contains(term))
+}
+
+fn log_screen(d: Desk, mut v: ui.View<Event>, t: Ink) {
+    let book = d.log
+    let levels = ["Todos","Avisos+","Erros"]
+    v.row("head",ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        v.button_styled("back","‹",t.btn,.Go(.Home))
+        v.text("title","Log do app",t.deal)
+        v.space()
+        v.button_styled("reload","Atualizar",t.btn,.Go(.Log))
+        v.button_styled("doctor","Diagnóstico",t.btn,.Run("doctor"))
+    }
+    v.row("search",ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        field_input(d,mut v,t,8,"buscar no log...")
+        v.button_styled("auto",if book.auto { "☑  auto-atualizar" } else { "☐  auto-atualizar" },t.btn,.LogOption(1,""))
+    }
+    v.row("filters",ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        v.button_styled("level","Nível: ${levels[book.minimum]}",t.btn,.LogOption(0,""))
+        v.text("day","Dia",t.normal)
+        v.field("date","dd/mm/aaaa",book.date,ui.FieldSpec { style: t.field, w: .Fixed(118.0) }) { move s => Event.LogOption(2,move s) }
+        v.text("since","Hora ≥",t.normal)
+        v.field("time","00:00",book.time,ui.FieldSpec { style: t.field, w: .Fixed(80.0) }) { move s => Event.LogOption(3,move s) }
+    }
+    let term = std.text.lower(d.inputs[8].trim())
+    let counts: Vec<u64> = [0,0,0]
+    let ids: Vec<u64> = []
+    for i in 0..book.rows.len() {
+        let row = book.rows[i]
+        if log_matches(row,book,term) { counts[row.severity] += 1
+            ids.push(i)
+        }
+    }
+    v.text("count","${ids.len()} de ${book.rows.len()} entradas · ${counts[2]} erro(s) · ${counts[1]} aviso(s)",t.muted)
+    v.scroll("log",ui.Box { h: .Fill, style: t.console }) { mut v =>
+        for i in ids {
+            let row = book.rows[i]
+            let style = if row.severity == 2 { t.error } else if row.severity == 1 { t.warning } else { t.normal }
+            v.text_box("entry-$i",row.text,.Fill,.Hug,style)
+        }
+    }
+    v.key(.Escape,ui.Mods {},.Go(.Home))
+}
+
+test "log matches dates and keeps multiline errors together" {
+    let rows = parse_log("2026-08-05 09:00:00.777 WARNING Aviso\n05/08/2026 12:34:00 ERROR Falha\n  Detalhes")
+    assert rows.len() == 2 && rows[0].severity == 1 && rows[0].date == "05/08/2026"
+    let book = LogBook { minimum: 1, time: "10:00" }
+    assert !log_matches(rows[0],book,"")
+    assert log_matches(rows[1],book,"detalhes")
+}

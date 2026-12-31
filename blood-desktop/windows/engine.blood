@@ -1,0 +1,40 @@
+namespace scriba_cli
+
+fn app_dir() -> str needs { Platform } {
+    let path = Vec.filled<u16>(32768,0)
+    let n = Platform.filename(0,mut path,32768).to_u64()
+    if n == 0 || n >= 32768 { return "" }
+    let exe = std.utf16.utf16_to_utf8_strict(path[0..n]) catch { _ => return "" }
+    std.path.parent_in(.Windows,exe) catch { _ => "" }
+}
+
+fn load_module(dir: str, file: str) -> u64 needs { Platform } {
+    if !std.path.is_abs_in(.Windows,dir) { return 0 }
+    let name = std.path.join_in(.Windows,dir,"$file.dll")
+    let path = Vec.new<u16>()
+    std.utf16.utf8_to_utf16_into(name,mut path)
+    path.push(0)
+    Platform.load(path,0,0x1100)
+}
+
+fn load_engine(dir: str) -> u64 needs { Platform } { load_module(dir,"scriba_whisper") }
+
+extern service Power {
+    fn status(@ptr mut data: [u8]) -> i32 = "GetSystemPowerStatus"
+}
+
+fn on_battery() -> bool needs { Power } {
+    let info = Vec.filled<u8>(12,0)
+    Power.status(mut info) != 0 && info[0] == 0 && (info[1]&128) == 0
+}
+
+extern service Capacity {
+    fn memory(@ptr mut state: [u64]) -> i32 = "GlobalMemoryStatusEx"
+}
+
+fn ram_gb() -> f64 needs { Capacity } {
+    let state = Vec.filled<u64>(8,0)
+    state[0] = 64
+    if Capacity.memory(mut state) == 0 { return 0.0 }
+    state[1].to_f64()/1073741824.0
+}

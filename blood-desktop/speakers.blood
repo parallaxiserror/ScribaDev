@@ -1,0 +1,127 @@
+namespace scriba_cli
+
+extern service Voices {
+    @indirect fn analyze(fnptr: u64, @ptr samples: [f32], count: i32, offset: f64, speakers: i32, low: i32,
+        high: i32, chunk: i32, @ptr segment: [u8], @ptr embedding: [u8]) -> u64
+    @indirect fn interval(fnptr: u64, batch: u64, index: i32, mut a: f64, mut b: f64, mut id: i32) -> i32
+    @indirect fn voice(fnptr: u64, batch: u64, id: i32, @ptr mut embedding: [f32], limit: i32) -> i32
+    @indirect fn release(fnptr: u64, batch: u64)
+}
+
+struct VoiceOptions {
+    enabled: bool = false
+    only_ac: bool = true
+    count: i32 = 0
+    low: i32 = 0
+    high: i32 = 0
+    chunk: i32 = 180
+}
+
+struct Identity { name: str, vector: Vec<f32> }
+
+@derive(std.Json)
+struct MatchInfo { embedding: Vec<f32>, auto: bool, score: f64 }
+
+fn names() -> Vec<Identity> needs { std.sys.Env, std.sys.Fs } {
+    let bytes = read_or_empty(std.path.join(profile(),"speakers.json"))
+    let c = std.json.Cursor.new(bytes)
+    let people = Vec.new<Identity>()
+    loop {
+        let .Some(row) = c.next_elem() catch { _ => break } else { break }
+        let name = (row.str_or("name","") catch { _ => "" }).trim()
+        if name.is_empty() { continue }
+        let array = row.field("embedding") catch { _ => continue }
+        let raw = array.raw() catch { _ => continue }
+        let text = std.text.from_utf8_slice(raw) catch { _ => continue }
+        let vector = std.json.decode<Vec<f32>>(text) catch { _ => continue }
+        if vector.len() == 256 { people.push(Identity { name, vector }) }
+    }
+    people
+}
+
+fn voice_models() -> (str,str) needs { Platform, std.sys.Fs } fails { DbError } {
+    let root = app_dir()
+    let dir = std.path.join(root,if root.ends_with("/Contents/MacOS") { "../Resources/models/diarization" } else { "models/diarization" })
+    let a = std.path.join(dir,"model.onnx")
+    let b = std.path.join(dir,"wespeaker_en_voxceleb_resnet34_LM.onnx")
+    if !valid_asset(local_asset(a,5992913)?,5992913,"220ad67ca923bef2fa91f2390c786097bf305bceb5e261d4af67b38e938e1079") { fail .Query }
+    if !valid_asset(local_asset(b,26530589)?,26530589,"ce2c5db3fb2c438f1d58de35577c951bc27ea0d41ef74968de4a480a1a59e39b") { fail .Query }
+    (a,b)
+}
+
+fn diarize(v: VoiceOptions, offset: f64, samples: [f32], mut timeline: Timeline)
+    needs { Voices, Library, Platform, std.sys.Fs, std.sys.Env } fails { DbError } {
+    if samples.len == 0 || samples.len > 2147483647 { fail .Query }
+    let (a,b) = voice_models()?
+    let lib = load_module(app_dir(),"scriba_voices")
+    if lib == 0 { fail .Query }
+    defer { let _ = Library.unload(lib) }
+    let analyze = Platform.symbol(lib,c"scriba_diarize")
+    let interval = Platform.symbol(lib,c"scriba_region")
+    let voice = Platform.symbol(lib,c"scriba_voice")
+    let release = Platform.symbol(lib,c"scriba_release_voices")
+    if analyze == 0 || interval == 0 || voice == 0 || release == 0 { fail .Query }
+    let batch = Voices.analyze(analyze,samples,samples.len.to_i32(),offset,v.count,v.low,v.high,v.chunk,terminated(a),terminated(b))
+    if batch == 0 { fail .Query }
+    defer { Voices.release(release,batch) }
+    let spans = Vec.new<scriba.Span>()
+    let owners = Vec.new<i32>()
+    loop {
+        let start: f64 = 0.0
+        let end: f64 = 0.0
+        let owner: i32 = 0
+        if Voices.interval(interval,batch,spans.len().to_i32(),mut start,mut end,mut owner) == 0 { break }
+        spans.push(scriba.Span { first: start, second: end })
+        owners.push(owner)
+    }
+    let remote = Vec.new<scriba.Span>()
+    let turns = Vec.new<u64>()
+    for i in 0..timeline.turns.len() {
+        let t = timeline.turns[i]
+        if t.speaker != "Participantes" { continue }
+        turns.push(i)
+        remote.push(scriba.Span { first: t.start, second: t.end })
+    }
+    let matches = Vec.filled<i32>(remote.len(),-1)
+    if !scriba.assign(remote,spans,mut matches) { fail .Query }
+    let ids = Vec.new<i32>()
+    let labels = Vec.new<str>()
+    let reserved: Vec<str> = ["eu","participantes"]
+    for j in matches {
+        if j < 0 { continue }
+        let id = owners[j.to_u64()]
+        if ids.contains(id) { continue }
+        ids.push(id)
+        labels.push("Participante ${ids.len()}")
+        reserved.push("participante ${ids.len()}")
+    }
+    let people = names()
+    let json = Map.new<str,MatchInfo>()
+    for i in 0..ids.len() {
+        let vector = Vec.filled<f32>(256,0.0)
+        if Voices.voice(voice,batch,ids[i],mut vector,256) == 0 { continue }
+        let best: f64 = -2.0
+        let name = ""
+        for p in people {
+            let score = scriba.cosine(p.vector,vector)
+            if score > best { name = p.name.clone()
+                best = score
+            }
+        }
+        let use_name = best >= 0.55 && !name.is_empty() && !reserved.contains(std.text.lower(name))
+        if use_name { reserved.push(std.text.lower(name))
+            labels[i] = name
+        }
+        json.insert(labels[i].clone(),MatchInfo { embedding: vector, auto: use_name, score: if best < -1.0 { 0.0 } else { (best*1000.0).round()/1000.0 } })
+    }
+    for i in 0..matches.len() {
+        if matches[i] < 0 { continue }
+        let id = owners[matches[i].to_u64()]
+        for k in 0..ids.len() {
+            if ids[k] == id { timeline.turns[turns[i]].speaker = labels[k].clone()
+                break
+            }
+        }
+    }
+    if !json.is_empty() { timeline.voices = std.json.encode(json) }
+}

@@ -1,7 +1,6 @@
 namespace scriba
 
 // Result selects an existing localized explanation and model name in the UI.
-@export("scriba_recommend")
 pub fn recommend(cores: i32, ram: f64, nvidia: bool, vram: i32,
     apple: bool, cuda: bool, metal: bool) -> i32 {
     if nvidia && vram >= 3000 && cuda { return 4 }
@@ -18,12 +17,10 @@ test "backend availability before acceleration" {
     assert recommend(8,8.0,false,0,true,false,false) == 1
     assert recommend(8,4.0,true,2999,false,true,false) == 0
 }
-@export("scriba_whisper_beam")
 pub fn whisper_beam(setting: i32) -> i32 {
     if setting == 0 { 3 } else { std.num.clamp(setting,1,8) }
 }
 
-@export("scriba_threads")
 pub fn threads(setting: i32, available: i32, tiny: bool) -> i32 {
     if tiny {
         if setting > 0 { return std.num.min(setting,available) }

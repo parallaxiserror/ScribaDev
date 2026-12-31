@@ -1,0 +1,27 @@
+namespace scriba_cli
+
+struct Output { text: str, code: i32 = 0 }
+
+fn dispatch(args: Vec<str>) -> Option<Output> needs { Platform, Sql, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Clock } {
+    if args.is_empty() { return .None }
+    let cmd = args[0].clone()
+    if cmd == "--version" && args.len() == 1 {
+        return .Some(Output { text: "scribadev v@app_version@\n" })
+    }
+    if cmd == "--help" || cmd == "-h" {
+        return .Some(Output { text: "scribadev [run | setup | wizard | split PASTA TEMPO | purge [--dry-run] | settings | notes | timesheet | devices | detect | doctor [--ui] | record SEGUNDOS | live [--desde 10m] [--pasta PASTA] [--json] | transcribe PASTA | summarize PASTA | process PASTA | search | show PASTA | reindex | autostart | shortcut | components [--model tinyasr [--check | --from PASTA]] | --version]\n" })
+    }
+    if cmd == "timesheet" && args.len() > 1 && (args[1] == "--help" || args[1] == "-h") {
+        return .Some(Output { text: "uso: scribadev timesheet {list,add,suggest,sync,backup,export,import}\n" })
+    }
+    if cmd == "timesheet" { return timesheet(args) }
+    if cmd == "live" { return live_command(args) }
+    if cmd == "reindex" { return reindex_command() }
+    if cmd == "show" { return show_record(args) }
+    if cmd == "search" {
+        let .Some(q) = parse_search(args) else { return .None }
+        let result = find_meetings(profile(),q) catch { DbError.Query => return .None }
+        return .Some(Output { text: result })
+    }
+    .None
+}

@@ -1,0 +1,215 @@
+namespace scriba_cli
+
+fn parse_cut(text: str) -> f64 fails { DbError } {
+    let parts = text.trim().split(":")
+    if parts.is_empty() || parts.len() > 3 { fail .Query }
+    let seconds = 0.0f64
+    for s in parts {
+        let v = std.num.parse_f64(s) catch { _ => fail .Query }
+        seconds = seconds*60.0+v
+        if !seconds.is_finite() || v < 0.0 { fail .Query }
+    }
+    seconds
+}
+
+fn slice_wave(src: str, a: str, b: str, at: f64) -> (f64,f64) needs { std.sys.Fs } fails { DbError } {
+    let info = std.sys.Fs.lstat(src) catch { _ => fail .Query }
+    if info.kind != .File || info.len <= 44 { fail .Query }
+    let fd = std.sys.Fs.open(src,.Read) catch { _ => fail .Query }
+    defer { std.sys.Fs.close(move fd) catch { _ => () } }
+    let header = std.sys.Fs.read_exact_at(fd,0,44) catch { _ => fail .Query }
+    if !scriba.wave_format(header) || scriba.wave_stale(header,info.len-44) { fail .Query }
+    let rate = scriba.le32(header,24).to_f64()
+    let stride = 2*scriba.le16(header,22)
+    let count = (info.len-44)/stride
+    if count*stride != info.len-44 { fail .Query }
+    let cut = std.num.clamp((at*rate).round(),0.0,count.to_f64()).to_u64()
+    let pos: u64 = 44
+    for part in 0..2 {
+        let size = stride*(if part == 0 { cut } else { count-cut })
+        if size == 0 { continue }
+        if !scriba.wave_patch(mut header,size) { fail .Query }
+        let file = if part == 0 { a.clone() } else { b.clone() }
+        let out = std.sys.Fs.open(file,.ReadWriteCreateNew) catch { _ => fail .Query }
+        defer { std.sys.Fs.close(move out) catch { _ => () } }
+        std.sys.Fs.write_all(out,header) catch { _ => fail .Query }
+        let end = pos+size
+        while pos < end {
+            let n = std.num.min(1048576,end-pos)
+            let bytes = std.sys.Fs.read_exact_at(fd,pos,n) catch { _ => fail .Query }
+            std.sys.Fs.write_all(out,bytes) catch { _ => fail .Query }
+            pos += n
+        }
+        std.sys.Fs.sync(out,.Stable) catch { _ => fail .Query }
+    }
+    (cut.to_f64()/rate,(count-cut).to_f64()/rate)
+}
+
+fn slice_codec(src: str, a: str, b: str, at: f64) -> (f64,f64)
+    needs { Platform, Decoder, Library } fails { DbError } {
+    let lib = load_engine(app_dir())
+    if lib == 0 { fail .Query }
+    defer { let _ = Library.unload(lib) }
+    let method = Platform.symbol(lib,c"scriba_codec_split")
+    if method == 0 { fail .Query }
+    let left = 0.0f64
+    let right = 0.0f64
+    if Decoder.split(method,terminated(src),terminated(a),terminated(b),if src.ends_with(".flac") { 1 } else { 0 },
+        at,mut left,mut right) != 1 { fail .Query }
+    (left,right)
+}
+
+fn decimal(key: str, value: f64) -> Property { Property { key: key.clone(), raw: std.json.encode(value) } }
+
+struct MeetingPart {
+    dir: str
+    target: str
+    meta: str
+    streams: Vec<Property> = []
+    shots: Vec<str> = []
+    images: str = ""
+    timeline: Timeline = Timeline {}
+}
+
+fn slice_tracks(folder: str, meta: [u8], at: f64, mut parts: Vec<MeetingPart>)
+    needs { Platform, Decoder, Library, std.sys.Fs } fails { DbError } {
+    let streams = object_field(meta,"streams")?
+    for key in ["mic","loopback"] {
+        let stream = object_field(std.bytes.of_str(streams),key)?
+        let data = std.bytes.of_str(stream)
+        let file = value(data,"file")
+        if file.is_empty() { continue }
+        if file != "$key.wav" && file != "$key.flac" && file != "$key.opus" { fail .Query }
+        let src = std.path.join(folder,file)
+        let stat = std.sys.Fs.lstat(src) catch { _ => fail .Query }
+        if stat.kind != .File { fail .Query }
+        let shift = std.json.Cursor.new(data).f64_or("offset_seconds",0.0) catch { _ => fail .Query }
+        if !(shift >= 0.0 && shift <= 2592000.0) { fail .Query }
+        let a = std.path.join(parts[0].dir,file)
+        let b = std.path.join(parts[1].dir,file)
+        let (left,right) = if file.ends_with(".wav") { slice_wave(src,a,b,at-shift)? } else { slice_codec(src,a,b,at-shift)? }
+        let end = std.sys.Fs.lstat(src) catch { _ => fail .Query }
+        if end != stat { fail .Query }
+        for i in 0..2u64 {
+            let n = if i == 0 { left } else { right }
+            if n <= 0.0 { continue }
+            let offset = if i == 0 { shift } else { std.num.max(0.0,shift-at) }
+            let next = change_json(data,[decimal("audio_seconds",n),decimal("offset_seconds",offset)])?
+            parts[i].streams.push(Property { key: key.clone(), raw: next.trim() })
+        }
+    }
+}
+
+fn slice_shots(folder: str, meta: [u8], at: f64, mut parts: Vec<MeetingPart>) needs { std.sys.Fs } fails { DbError } {
+    let shots = std.json.Cursor.new(meta).field("screenshots") catch { _ => return }
+    loop {
+        let .Some(item) = shots.next_elem() catch { _ => fail .Query } else { break }
+        let raw = item.raw() catch { _ => fail .Query }
+        let when = item.f64_or("offset_seconds",0.0) catch { _ => fail .Query }
+        let file = value(raw,"file")
+        if !file.starts_with("prints/") || file.len() <= 7 || file.contains("\\") || file.contains(":") ||
+            file.contains("..") || file[7..file.len()].contains("/") || file.contains("\u{0}") || file.contains("\n") { fail .Query }
+        let valid = false
+        for ext in [".png",".jpg",".jpeg",".webp",".heic",".tif",".tiff",".bmp",".gif"] {
+            if std.text.lower(file).ends_with(ext) { valid = true }
+        }
+        if !valid { fail .Query }
+        let i: u64 = if when < at { 0 } else { 1 }
+        let src = std.path.join(folder,file)
+        let dir = std.sys.Fs.lstat(std.path.join(folder,"prints")) catch { _ => fail .Query }
+        let info = std.sys.Fs.lstat(src) catch { _ => fail .Query }
+        if dir.kind != .Dir || info.kind != .File { fail .Query }
+        std.sys.Fs.make_dir_all(std.path.join(parts[i].dir,"prints")) catch { _ => fail .Query }
+        let _ = std.sys.Fs.copy_file(src,std.path.join(parts[i].dir,file)) catch { _ => fail .Query }
+        parts[i].shots.push(change_json(raw,[decimal("offset_seconds",if i == 0 { when } else { when-at })])?.trim())
+        parts[i].images.push("![Captura]($file)\n\n")
+    }
+}
+
+fn split_meeting(folder: str, text: str) -> str
+    needs { Platform, Decoder, Library, std.sys.Fs, std.sys.Clock, std.sys.FsSys, std.sys.Env, std.Unsafe, Sql } fails { DbError } {
+    let stat = std.sys.Fs.lstat(folder) catch { _ => fail .Query }
+    if stat.kind != .Dir { fail .Query }
+    let path = std.path.join(folder,"meta.json")
+    let meta = read_object(path)?
+    let status = value(meta,"status")
+    if status != "done" && status != "failed" { fail .Query }
+    let duration = std.json.Cursor.new(meta).f64_or("duration_seconds",0.0) catch { _ => fail .Query }
+    let cut = parse_cut(text)?
+    if !(cut > 5.0 && cut < duration-5.0 && duration <= 2592000.0) { fail .Query }
+    let start = value(meta,"started_at")
+    let .Some(origin) = origin_time(start) else { fail .Query }
+    if origin.display_ms > 9219000000000 || origin.display_ms < -9219000000000 { fail .Query }
+    let stamp = std.time.format_rfc3339(std.time.Timestamp { ns: (origin.display_ms+(cut*1000.0).round().to_i64())*1000000 })
+    let finish = stamp[0..stamp.len()-1].clone()
+    if start.ends_with("Z") { finish.push("Z") }
+    else if start.len() >= 25 && (start.byte(start.len()-6) == 43 || start.byte(start.len()-6) == 45) {
+        finish.push(start[start.len()-6..start.len()])
+    }
+    let parent = std.path.parent_in(flavor(),folder) catch { _ => fail .Query }
+    let stage = std.path.join(parent,".scriba-split-${std.sys.Clock.now()}")
+    std.sys.Fs.create_dir(stage) catch { _ => fail .Query }
+    defer { std.sys.Fs.remove_tree(stage) catch { _ => () } }
+    let parts = Vec.new<MeetingPart>()
+    let title = value(meta,"title")
+    let voices = std.path.join(folder,"voices.json")
+    for i in 0..2u64 {
+        let dir = std.path.join(stage,"$i")
+        std.sys.Fs.create_dir(dir) catch { _ => fail .Query }
+        let when = if i == 0 { start.clone() } else { finish.clone() }
+        let prefix = when[0..19].clone().replace("T","_").replace(":","-")
+        let base = std.path.join(parent,"${prefix}_parte${i+1}")
+        let target = base.clone()
+        let j: u64 = 2
+        while exists(target) { target = "${base}_$j"
+            j += 1
+        }
+        let seconds = if i == 0 { cut } else { duration-cut }
+        let changes: Vec<Property> = [quoted("title","$title — parte ${i+1}"),quoted("status","done"),decimal("duration_seconds",seconds)]
+        for name in ["export_path","error","split_parts","title_marks","speakers_recognized"] { changes.push(Property { key: name.clone(), raw: "" }) }
+        if i == 1 { changes.push(quoted("meeting_title","")) }
+        changes.push(quoted(if i == 0 { "ended_at" } else { "started_at" },finish))
+        if exists(voices) {
+            let _ = read_object(voices)?
+            let _ = std.sys.Fs.copy_file(voices,std.path.join(dir,"voices.json")) catch { _ => fail .Query }
+        }
+        parts.push(MeetingPart { dir, target, meta: change_json(meta,changes)?, timeline: Timeline { duration: seconds } })
+    }
+    let transcript = std.sys.Fs.read_text(std.path.join(folder,"transcript.json")) catch { _ => fail .Query }
+    let turns = std.json.decode<Vec<Turn>>(transcript) catch { _ => fail .Query }
+    for row in turns {
+        if !(row.start >= 0.0 && row.end >= row.start) { fail .Query }
+        let item = row.clone()
+        let i: u64 = if row.start < cut { 0 } else { 1 }
+        if i == 1 { item.start -= cut
+            item.end -= cut
+        }
+        parts[i].timeline.turns.push(item)
+    }
+    slice_tracks(folder,meta,cut,mut parts)?
+    slice_shots(folder,meta,cut,mut parts)?
+    for part in parts {
+        if part.streams.is_empty() { fail .Query }
+        let streams = change_json(std.bytes.of_str("{}"),part.streams)?
+        let shots = if part.shots.is_empty() { "" } else { "[${std.text.join(part.shots,",")}]" }
+        let out = change_json(std.bytes.of_str(part.meta),[Property { key: "streams", raw: streams.trim() },Property { key: "screenshots", raw: shots }])?
+        let notes = note_markdown(std.bytes.of_str(out),part.timeline)
+        store_text(std.path.join(part.dir,"notas.md"),notes.replace("## Transcrição completa","${part.images}## Transcrição completa"))?
+        store_text(std.path.join(part.dir,"transcript.json"),std.json.encode(part.timeline.turns))?
+        store_text(std.path.join(part.dir,"meta.json"),out)?
+    }
+    if read_object(path)? != meta { fail .Query }
+    std.sys.Fs.rename(parts[0].dir,parts[0].target) catch { _ => fail .Query }
+    std.sys.Fs.rename(parts[1].dir,parts[1].target) catch { _ => {
+        std.sys.Fs.rename(parts[0].target,parts[0].dir) catch { _ => () }
+        fail .Query
+    } }
+    for part in parts { let _ = publish_note(part.target)? }
+    "dividido em duas reuniões:\n  parte 1: ${parts[0].target}\n  parte 2: ${parts[1].target}"
+}
+
+test "offset accepts seconds, MM:SS, HH:MM:SS and rejects negative fields" {
+    assert (parse_cut("1:02:03.5") catch { _ => 0.0 }) == 3723.5
+    assert (parse_cut("10:00") catch { _ => 0.0 }) == 600.0
+    assert (try parse_cut("10:-2")).is_err()
+}

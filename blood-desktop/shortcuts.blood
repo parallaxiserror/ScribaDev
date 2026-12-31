@@ -1,0 +1,62 @@
+namespace scriba_cli
+
+struct Shortcut { code: u32, mods: ui.Mods }
+
+fn shortcut(text: str, mac: bool) -> Option<Shortcut> {
+    let mods = ui.Mods {}
+    let key = ""
+    for part in std.text.lower(text).split("+") {
+        let k = part.trim()
+        if k == "ctrl" || k == "control" {
+            if mac { mods.ctrl = true } else { mods.cmd = true }
+        } else if k == "alt" || k == "option" || k == "opt" { mods.opt = true }
+        else if k == "shift" { mods.shift = true }
+        else if k == "cmd" || k == "command" || k == "win" || k == "meta" {
+            if mac { mods.cmd = true } else { mods.ctrl = true }
+        } else if !key.is_empty() || k.is_empty() { return .None }
+        else { key = k.clone() }
+    }
+    let keys = "abcdefghijklmnopqrstuvwxyz0123456789"
+    let apple: Vec<u32> = [0,11,8,2,14,3,5,4,34,38,40,37,46,45,31,35,12,15,1,17,32,9,13,7,16,6,29,18,19,20,21,23,22,26,28,25]
+    if key.starts_with("f") && key.len() > 1 {
+        let n = std.num.parse_u64(key[1..key.len()]) catch { _ => return .None }
+        let f: Vec<u32> = [122,120,99,118,96,97,98,100,101,109,103,111,105,107,113,106,64,79,80,90]
+        if n == 0 || n > f.len() { return .None }
+        return .Some(Shortcut { code: if mac { f[n-1] } else { 111+n.to_u32() }, mods })
+    }
+    if !mods.ctrl && !mods.cmd && !mods.opt { return .None }
+    if key == "space" { return .Some(Shortcut { code: if mac { 49 } else { 32 }, mods }) }
+    if key.len() != 1 { return .None }
+    let .Some(i) = std.text.find_sub_in(keys,0,keys.len(),key) else { return .None }
+    let code = if mac { apple[i] } else if i < 26 { i.to_u32()+65 } else { i.to_u32()+22 }
+    .Some(Shortcut { code, mods })
+}
+
+fn register_keys(mut host: ui.Window, d: Desk) -> bool needs { ui.WindowHost } {
+    let success = true
+    for i in 0..d.form.len() {
+        let f = d.form[i]
+        if f.table != "ui" || (f.key != "hotkey" && f.key != "hotkey_split") { continue }
+        let id: u32 = if f.key == "hotkey" { 1 } else { 2 }
+        let _ = host.unregister_hotkey(id)
+        let text = d.inputs[16+i].trim()
+        if text.is_empty() { continue }
+        if shortcut(text,flavor() == .Posix) is .Some(key) {
+            if !host.register_hotkey(id,key.code,key.mods) { success = false }
+        } else { success = false }
+    }
+    success
+}
+
+test "system shortcuts use the host key map and do not intercept normal typing" {
+    let .Some(win) = shortcut("Ctrl+Alt+R",false) else { assert false
+        return
+    }
+    assert win.code == 82 && win.mods.cmd && win.mods.opt
+    let .Some(mac) = shortcut("Cmd+Shift+R",true) else { assert false
+        return
+    }
+    assert mac.code == 15 && mac.mods.cmd && mac.mods.shift
+    assert shortcut("C",false).is_none()
+    assert shortcut("Ctrl+Q+R",false).is_none()
+}

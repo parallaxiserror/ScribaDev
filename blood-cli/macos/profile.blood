@@ -1,0 +1,8 @@
+namespace scriba_cli
+
+fn documents() -> str needs { Platform, std.sys.Env } {
+    let .Some(home) = std.sys.Env.var_non_empty("HOME") else { return "" }
+    std.path.join(home,"Documents")
+}
+
+fn flavor() -> std.path.PathFlavor { .Posix }

@@ -1,6 +1,5 @@
 namespace scriba
 
-@export("scriba_cosine")
 pub fn cosine(a: [f32], b: [f32]) -> f64 {
     if a.len != b.len { return 0.0 }
     let dot: f32 = 0.0
@@ -15,7 +14,6 @@ pub fn cosine(a: [f32], b: [f32]) -> f64 {
     (dot / (aa.sqrt() * bb.sqrt())).to_f64()
 }
 
-@export("scriba_combine")
 pub fn combine(a: [f32], na: i32, b: [f32], nb: i32, mut out: [f32]) -> bool {
     if a.len != b.len || a.len != out.len || na < 1 || nb < 1 { return false }
     let x = na.to_f32()

@@ -1,0 +1,41 @@
+namespace scriba_cli
+
+extern service Titles {
+    fn next(parent: u64, after: u64, kind: u64, name: u64) -> u64 = "FindWindowExW"
+    fn visible(window: u64) -> i32 = "IsWindowVisible"
+    fn owner(window: u64, mut pid: u32) -> u32 = "GetWindowThreadProcessId"
+    fn read(window: u64, @ptr mut data: [u16], cap: i32) -> i32 = "GetWindowTextW"
+    fn open(access: u32, inherit: i32, pid: u32) -> u64 = "OpenProcess"
+    fn path(handle: u64, flags: u32, @ptr mut data: [u16], mut size: u32) -> i32 = "QueryFullProcessImageNameW"
+}
+
+fn window_titles(app: Endpoint) -> Vec<str> needs { Titles, Library } {
+    let result = Vec.new<str>()
+    let w: u64 = 0
+    let buf = Vec.filled<u16>(32768,0)
+    let known = Map.new<u32,bool>()
+    let name = std.text.lower(app.name)
+    for _ in 0..8192 {
+        w = Titles.next(0,w,0,0)
+        if w == 0 { break }
+        if Titles.visible(w) == 0 { continue }
+        let pid: u32 = 0
+        if Titles.owner(w,mut pid) == 0 || pid == 0 { continue }
+        if !known.contains(pid) {
+            let h = Titles.open(0x1000,0,pid)
+            if h == 0 { continue }
+            defer { let _ = Library.unpin(h) }
+            let size: u32 = 32768
+            if Titles.path(h,0,mut buf,mut size) == 0 || size > 32768 { continue }
+            let path = std.utf16.utf16_to_utf8_strict(buf[0..size.to_u64()]) catch { _ => continue }
+            known.insert(pid,std.text.lower(path).ends_with("\\$name"))
+        }
+        if !(known.get_cloned(pid) ?? false) { continue }
+        let n = Titles.read(w,mut buf,32768)
+        if n > 0 && n <= 32768 {
+            let text = std.utf16.utf16_to_utf8_strict(buf[0..n.to_u64()]) catch { _ => continue }
+            result.push(text)
+        }
+    }
+    result
+}

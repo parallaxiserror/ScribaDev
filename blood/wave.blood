@@ -1,9 +1,9 @@
 namespace scriba
 
-priv fn le16(h: [u8], p: u64) -> u64 {
+pub fn le16(h: [u8], p: u64) -> u64 {
     h[p].to_u64() + 256*h[p+1].to_u64()
 }
-priv fn le32(h: [u8], p: u64) -> u64 {
+pub fn le32(h: [u8], p: u64) -> u64 {
     le16(h,p) + 65536*le16(h,p+2)
 }
 

@@ -1,0 +1,317 @@
+namespace scriba_cli
+
+fn heading(panel: Panel) -> str {
+    match panel {
+        .Editor => "Editar Markdown"
+        .Author => "Assistente de perfil"
+        .Home => "ScribaDev"
+        .Notes => "Notas"
+        .Read => "Reunião"
+        .People => "Rotular participantes"
+        .Hours => "Apontamentos de horas"
+        .Add => "Novo apontamento"
+        .Settings => "Configurações"
+        .Log => "Log"
+        .Setup => "Configuração inicial"
+        .Services => "Serviços"
+        .Transcribe => "Transcrever reunião"
+    }
+}
+
+fn preferences(d: Desk, mut v: ui.View<Event>, t: Ink) {
+    v.scroll("sections",ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+        let tabs = ["Gravação","Transcrição","Vocabulário","IA","Detecção","Pastas","Aparência","Apontamento","Sobre"]
+        if d.panel == .Settings {
+            let count: u64 = if v.width() >= 742.0*d.zoom.to_f32() { 9 } else if d.zoom > 1.2 { 3 } else { 5 }
+            for row in 0..((9+count-1)/count) {
+                v.row_ix(row,ui.Box { gap: 2.0 }) { mut v =>
+                    for i in (row*count)..std.num.min(row*count+count,tabs.len()) {
+                        v.button_styled(tabs[i],tabs[i],if d.tab == i { t.selected } else { t.tab },.Tab(i))
+                    }
+                }
+            }
+            if d.tab == 0 { v.text("group","Áudio",t.muted) }
+        }
+        if d.tab == 6 {
+            v.text("appearance","Aparência",t.h)
+            v.row("themes",ui.Box { gap: 4.0 }) { mut v =>
+                let ids = ["claude","sublime","vscode","light"]
+                let labels = ["Claude","Sublime","VS Code","Claro"]
+                for i in 0..ids.len() {
+                    v.button_styled(ids[i],labels[i],if d.theme == ids[i] { t.primary } else { t.btn },.Theme(ids[i].clone()))
+                }
+            }
+            v.row("zoom",ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.text("title","Zoom",t.normal)
+                v.button_styled("less","−",t.btn,.Zoom(-0.1))
+                v.text("value","${(d.zoom*100.0).round().to_i64()}%",t.normal)
+                v.button_styled("more","+",t.btn,.Zoom(0.1))
+            }
+        }
+        if d.tab == 1 {
+            v.text("title","Transcrição",t.h)
+            field_row(d,mut v,t,10,"Modelo")
+            model_table(d,mut v,t)
+            v.button_styled("plugin",if d.inputs[10] == "tinyasr" { "Baixar TinyASR + TinyLID" } else { "Baixar modelo selecionado" },t.btn,.Run("install"))
+            field_row(d,mut v,t,11,"Idioma")
+        }
+        if d.tab == 2 {
+            field_row(d,mut v,t,12,"Vocabulário")
+        }
+        if d.tab == 3 {
+            v.row("profile-actions",ui.Box { gap: 6.0 }) { mut v =>
+                v.button_styled("profile","Assistente de perfil…",t.btn,.Go(.Author))
+                v.button_styled("prompt","Editar prompt",t.btn,.DraftAction("prompt"))
+                v.button_styled("context","Editar contexto",t.btn,.DraftAction("context"))
+            }
+        }
+        if d.tab == 5 {
+            v.text("out","Saída",t.h)
+            field_row(d,mut v,t,9,"Gravações")
+        }
+        if d.tab == 7 {
+            v.button_styled("enable",if d.hours { "✓  Apontamento de horas" } else { "□  Apontamento de horas" },t.btn,.ToggleHours)
+        }
+        if d.tab == 8 {
+            v.text("name","ScribaDev v@app_version@",t.title)
+            v.text("engine","Blood · whisper.cpp 1.8.2 · TinyASR opcional",t.normal)
+            v.button_styled("diagnose","Verificar instalação",t.btn,.Run("doctor"))
+        }
+        settings_fields(d,mut v,t)
+    }
+    v.row("buttons",ui.Box { gap: 6.0 }) { mut v =>
+        v.space()
+        v.button_styled("close","Fechar",t.btn,.Go(.Home))
+        v.button_styled("save","Salvar",t.primary,.Save)
+    }
+    v.key(.Escape,ui.Mods {},.Go(.Home))
+}
+
+fn sheet(d: Desk, mut v: ui.View<Event>, t: Ink) {
+    if d.panel == .Add {
+        let labels = ["Data","Início","Fim","Cliente","Projeto","Descrição"]
+        for i in 0..labels.len() { field_row(d,mut v,t,i+1,labels[i]) }
+        v.button_styled("add","Salvar",t.primary,.AddHours)
+        return
+    }
+    v.row("bar",ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+        field_input(d,mut v,t,7,"Mês (AAAA-MM)")
+        v.button_styled("list","Listar",t.btn,.Go(.Hours))
+        v.button_styled("add","Adicionar",t.primary,.Go(.Add))
+        v.button_styled("sync","Sincronizar",t.btn,.Run("sync"))
+    }
+    v.row("actions",ui.Box { gap: 6.0 }) { mut v =>
+        v.button_styled("backup","Backup",t.btn,.Run("backup"))
+        v.button_styled("export","Exportar XLSX",t.btn,.Run("export"))
+    }
+    v.row("import",ui.Box { gap: 6.0 }) { mut v =>
+        field_input(d,mut v,t,13,"Caminho da planilha .xlsx")
+        v.button_styled("import","Importar",t.btn,.Run("import"))
+    }
+    body_text(d,mut v,t)
+}
+
+fn body_text(d: Desk, mut v: ui.View<Event>, t: Ink) {
+    v.scroll("body",ui.Box { h: .Fill, gap: 5.0, style: t.box }) { mut v =>
+        let lines = d.content.lines()
+        for i in 0..lines.len() {
+            v.text_box("line-$i",lines[i],.Fill,.Hug,t.normal)
+        }
+    }
+}
+
+fn draw(d: Desk, mut v: ui.View<Event>) {
+    let t = palette(d,mut v)
+    v.col("root",ui.Box { style: t.root, h: .Fill, gap: 10.0 }) { mut v =>
+        if d.panel != .Setup {
+            v.key(.Hotkey(1),ui.Mods {},.Record)
+            v.key(.Hotkey(2),ui.Mods {},.Restart)
+        }
+        if d.panel != .Notes && d.panel != .Log && d.panel != .Editor && d.panel != .Home && d.panel != .Setup && d.panel != .Settings {
+            let previous: Panel = if d.panel == .People { .Read } else if d.panel == .Read { .Notes } else if d.panel == .Add { .Hours } else { .Home }
+            v.row("back",ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                v.button_styled("return","‹",t.btn,.Go(previous))
+                v.text("title",heading(d.panel),t.title)
+            }
+            v.key(.Escape,ui.Mods {},.Go(previous))
+        }
+        if d.panel != .Home && d.session.is_some() {
+            v.button_styled("stop","■ Parar gravação",t.primary,.Record)
+        }
+        match d.panel {
+            .Editor => editor_view(d.draft,mut v,t)
+            .Author => author_screen(d,mut v,t)
+            .Home => home(d,mut v,t)
+            .Settings => preferences(d,mut v,t)
+            .Setup => wizard(d,mut v,t)
+            .Notes => note_browser(d,mut v,t)
+            .People => voice_editor(d,mut v,t)
+            .Read => {
+                v.row("bar",ui.Box { gap: 6.0 }) { mut v =>
+                    v.button_styled("switch",if d.transcript { "Resumo" } else { "Transcrição completa" },t.btn,.Transcript)
+                    v.button_styled("summarize","Gerar resumo",t.btn,.Run("summarize"))
+                    v.button_styled("edit","Editar",t.btn,.DraftAction("note"))
+                    v.button_styled("export","Exportar nota",t.btn,.Run("export-note"))
+                }
+                v.row("actions",ui.Box { gap: 6.0 }) { mut v =>
+                    v.button_styled("voices","Rotular participantes",t.btn,.Go(.People))
+                    field_input(d,mut v,t,d.form.len()+16,"Corte (HH:MM:SS)")
+                    v.button_styled("split","Dividir",t.btn,.Run("split"))
+                }
+                v.row("chat",ui.Box { gap: 6.0 }) { mut v =>
+                    field_input(d,mut v,t,15,"Pergunte à IA sobre a reunião")
+                    v.button_styled("ask","Perguntar",t.primary,.Run("chat"))
+                }
+                if !d.reply.is_empty() {
+                    v.scroll("reply",ui.Box { h: .Fixed(144.0), gap: 4.0, style: t.box }) { mut v =>
+                        let lines = d.reply.lines()
+                        for i in 0..lines.len() { v.text_box("answer-$i",lines[i],.Fill,.Hug,t.normal) }
+                    }
+                }
+                body_text(d,mut v,t)
+            }
+            .Log => log_screen(d,mut v,t)
+            .Hours => sheet(d,mut v,t)
+            .Add => sheet(d,mut v,t)
+            .Services => {
+                v.button_styled("notes","Notas",t.btn,.Go(.Notes))
+                v.button_styled("audio","Transcrever reunião",t.btn,.Go(.Transcribe))
+                v.button_styled("hours","Apontamentos",t.btn,.Go(.Hours))
+                v.button_styled("index","Reconstruir índice",t.btn,.Run("reindex"))
+                v.button_styled("settings","Configurações",t.btn,.Go(.Settings))
+                v.button_styled("quit","Sair",t.btn,.Quit)
+            }
+            .Transcribe => {
+                field_row(d,mut v,t,14,"Pasta da reunião")
+                field_row(d,mut v,t,10,"Modelo")
+                field_row(d,mut v,t,11,"Idioma")
+                v.button_styled("start","Transcrever",t.primary,.Run("transcribe"))
+                v.button_styled("process","Transcrever, processar e exportar",t.btn,.Run("process"))
+                v.row("archive",ui.Box { gap: 8.0 }) { mut v =>
+                    v.button_styled("opus","Compactar em Opus",t.btn,.Run("opus"))
+                    v.button_styled("flac","Compactar em FLAC",t.btn,.Run("flac"))
+                }
+            }
+        }
+        if d.busy { v.text("busy","Processando…",t.accent) }
+        if !d.message.is_empty() { v.text_box("result",d.message,.Fill,.Hug,t.normal) }
+    }
+}
+
+fn example() -> Desk {
+    let d = fresh()
+    d.board.total = 1
+    d.board.clients = 1
+    d.board.minutes = 42
+    d.board.rows.push(Meeting { title: "Planejamento da entrega", folder: "", client: "Aurora",
+        start: "2026-07-02T15:30:00", minutes: 42, people: 2 })
+    d
+}
+
+fn validate_layout() -> bool {
+    let d = example()
+    for name in ["claude","light","vscode","sublime"] {
+        d.theme = name.clone()
+        for z in [1.0f64,1.5] {
+            d.zoom = z
+            for page in [Panel.Home,.Editor,.Author,.Settings,.Notes,.Read,.People,.Log,.Services,.Setup,.Hours,.Add,.Transcribe] {
+                d.panel = page
+                let steps: u64 = if page == .Setup { 6 } else if page == .Settings { 9 } else { 1 }
+                for i in 0..steps {
+                    d.tab = if page == .Settings { i } else { 0 }
+                    d.setup.stage = if page == .Setup { i } else { 0 }
+                    let scene = ui.Scene.new<Event>(580.0,680.0)
+                    let shell = ui.FakeShell {}
+                    let _ = scene.step_outline_with(d,mut shell,ui.OutlineText {},draw)
+                    if scene.node_count() < 5 { return false }
+                }
+            }
+        }
+    }
+    true
+}
+
+fn capture(path: str, d: Desk, width: u64, height: u64) -> bool needs { ui.WindowHost, std.sys.Fs } {
+    let host = ui.Window.open(width.to_f32(),height.to_f32(),"ScribaDev",if d.theme == "light" { .Light } else { .Dark },.Headless { scale: .Scale1x })
+    if !host.is_open() { return false }
+    defer host.close()
+    let scene = ui.Scene.new<Event>(width.to_f32(),height.to_f32())
+    let kind = scene.step_host_with(d,mut host,draw)
+    let _ = host.present_offscreen(mut scene,kind,true)
+    let buf = Vec.filled<u8>(width*height*4,0)
+    if host.read_pixels(mut buf) != buf.len() { return false }
+    (try store_file(path,buf)).is_ok()
+}
+
+fn render_gallery(root: str) -> bool needs { ui.WindowHost, std.sys.Fs } {
+    if !valid_dir(root) { return false }
+    for theme in ["claude","light","vscode","sublime"] {
+        let d = example()
+        d.theme = theme.clone()
+        let cfg = toml.parse("") catch { _ => return false }
+        read_fields(mut d,cfg)
+        d.setup.detail = "8 núcleos · 16 GB RAM · cpu"
+        d.setup.model = "medium"
+        d.setup.voices = true
+        d.inputs[10] = "large-v3-turbo"
+        d.inputs[11] = "pt"
+        let dir = std.path.join(root,theme)
+        std.sys.Fs.create_dir(dir) catch { _ => return false }
+        for i in 0..25u64 {
+            let name = "home"
+            let w: u64 = 580
+            let h: u64 = 680
+            if i == 1 { d.panel = .Notes
+                d.board.rows[0].title = "Boleto não gera"
+                d.board.rows[0].client = "ACME"
+                d.board.rows[0].people = 1
+                d.preview = Preview { title: "Boleto não gera", client: "ACME" }
+                d.content = "## Objetivo\nInvestigar o boleto em produção.\n## Participantes\n• **Participante 1**: fala do financeiro"
+                name = "notes"
+                w = 880
+            } else if i == 2 || i >= 23 {
+                d.panel = .Log
+                name = if i == 23 { "log-warnings" } else if i == 24 { "log-search" } else { "log" }
+                d.log.minimum = if i == 23 { 1 } else { 0 }
+                d.inputs[8] = if i == 24 { "erro" } else { "" }
+                d.log.rows = [LogItem { severity: 0, text: "Informação de teste" },LogItem { severity: 0, text: "Depuração de teste" },
+                    LogItem { severity: 1, text: "Aviso de teste" },LogItem { severity: 2, text: "Erro de teste\n  Detalhes do erro" }]
+                w = 800
+                h = 600
+            } else if i == 3 { d.panel = .Hours
+                d.content = ""
+                name = "hours-0"
+                w = 820
+            } else if i == 4 {
+                d.panel = .People
+                name = "voices"
+                w = 436
+                h = 338
+                for person in ["Ana","Tomás","Participante 3","Participante 4"] {
+                    let saved = !person.starts_with("Participante")
+                    let current = if saved { person.clone() } else if person.ends_with("3") { "Mário" } else { "" }
+                    d.roster.rows.push(Label { old: person.clone(), current, confirmed: saved, raw: "" })
+                }
+            } else if i >= 5 && i < 14 { d.panel = .Settings
+                d.tab = i-5
+                name = "settings-${d.tab}"
+                w = 800
+            } else if i >= 20 {
+                d.panel = .Author
+                name = if i == 20 { "profile" } else if i == 21 { "profile-minimum" } else { "profile-preview" }
+                w = if i == 21 { 780 } else { 840 }
+                h = if i == 21 { 640 } else { 720 }
+                if i == 22 { prepare_template(mut d.author) }
+            } else if i >= 14 {
+                d.panel = .Setup
+                d.inputs[10] = d.setup.model.clone()
+                d.setup.stage = i-14
+                name = "setup-${d.setup.stage}"
+                w = 680
+                h = 560
+            }
+            if !capture(std.path.join(dir,"$name.bgra"),d,w,h) { return false }
+        }
+    }
+    true
+}

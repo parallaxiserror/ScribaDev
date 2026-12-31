@@ -1,0 +1,14 @@
+namespace scriba
+
+@export("scriba_whisper_beam")
+pub fn beam_ffi(setting: i32) -> i32 { whisper_beam(setting) }
+
+@export("scriba_threads")
+pub fn threads_ffi(setting: i32, available: i32, tiny: bool) -> i32 {
+    threads(setting,available,tiny)
+}
+
+@export("scriba_recommend")
+pub fn recommend_ffi(cores: i32, ram: f64, nvidia: bool, vram: i32, apple: bool, cuda: bool, metal: bool) -> i32 {
+    recommend(cores,ram,nvidia,vram,apple,cuda,metal)
+}

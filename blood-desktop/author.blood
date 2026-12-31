@@ -1,0 +1,153 @@
+namespace scriba_cli
+
+struct Author {
+    base: u64 = 4
+    fields: Vec<str> = ["","","","",""]
+    prompt: str = ""
+    words: str = ""
+    pending: str = ""
+    hours: bool = false
+}
+
+fn professions() -> Vec<str> { ["abap","dev","functional","pm","generic"] }
+fn profession_names() -> Vec<str> { ["Dev SAP / ABAP","Dev de software (outras stacks)","Analista funcional / BA","Gerente de projetos","Geral / outra profissão"] }
+fn author_keys() -> Vec<str> { ["role","area","stack","jargon","must_have"] }
+
+fn previous_author(state: [u8]) -> Author {
+    let a = Author {}
+    let root = std.json.Cursor.new(state)
+    let data = root.field("profile") catch { _ => return a }
+    let slug = data.str_or("base","generic") catch { _ => "generic" }
+    for i in 0..5u64 {
+        if professions()[i] == slug { a.base = i }
+        a.fields[i] = data.str_or(author_keys()[i],"") catch { _ => "" }
+    }
+    a
+}
+
+fn author_json(a: Author) -> str fails { DbError } {
+    let props: Vec<Property> = [quoted("base",professions()[a.base])]
+    for i in 0..5u64 { props.push(quoted(author_keys()[i],a.fields[i])) }
+    change_json(std.bytes.of_str("{}"),props)?
+}
+
+fn combine(a: str, b: str, sep: str) -> str {
+    if a.trim().is_empty() { b.trim() } else if b.trim().is_empty() { a.trim() } else { "${a.trim()}$sep${b.trim()}" }
+}
+
+fn prepare_template(mut a: Author) {
+    let context = combine(a.fields[0],a.fields[1]," — ")
+    let terms = combine(a.fields[2],a.fields[3],", ")
+    let hint = if terms.is_empty() { "" } else { ", em especial o jargão da área ($terms)" }
+    a.prompt = profile_template(a.base).replace("{context_line}",if context.is_empty() { "" } else { " de $context" }).replace("{jargon_hint}",hint)
+    if a.base == 0 { a.words = abap_words()
+        return
+    }
+    if !a.fields[4].trim().is_empty() { a.prompt.push("\nPrioridade do dono das notas — garanta cobertura especial a: ${a.fields[4].trim()}.\n") }
+    let list: Vec<str> = []
+    a.words = ""
+    for w in terms.replace(","," ").replace(";"," ").replace("/"," ").replace("\n"," ").replace("\t"," ").split(" ") {
+        let term = w.trim()
+        if term.is_empty() || list.contains(term) { continue }
+        list.push(term.clone())
+        a.words = combine(a.words,term," ")
+        if list.len() >= 40 { break }
+    }
+}
+
+fn profile_request(a: Author, jargon: bool) -> str {
+    let prompt = if jargon { jargon_prompt() } else { meta_prompt() }
+    if jargon && (a.base == 0 || std.text.lower(a.fields[1]).contains("sap")) { prompt.push(sap_extra()) }
+    prompt = prompt.replace("{example}",profile_template(0))
+    for i in 0..5u64 {
+        let value = if i == 0 && a.fields[i].is_empty() { profession_names()[a.base].clone() } else { a.fields[i].clone() }
+        let placeholder = "{${author_keys()[i]}}"
+        prompt = prompt.replace(placeholder,value)
+    }
+    prompt
+}
+
+fn parse_author(mut a: Author, text: str) -> bool {
+    let lines = text.lines()
+    if lines.is_empty() { return false }
+    let words = ""
+    let body = text.trim()
+    if std.text.lower(lines[0]).starts_with("hotwords:") {
+        words = lines[0][9..lines[0].len()].trim()
+        body = text[lines[0].len()..text.len()].trim()
+    }
+    let headings: u64 = 0
+    for l in body.lines() { if l.starts_with("## ") { headings += 1 } }
+    let count: u64 = 0
+    for _ in body.chars() { count += 1 }
+    if headings < 4 || count < 800 || body.contains("```") || !std.text.lower(body).contains("markdown") { return false }
+    for marker in ["|---","Quando","[HH:MM:SS]","- [ ]","Nada identificado."] { if !body.contains(marker) { return false } }
+    a.words = words
+    a.prompt = body
+    true
+}
+
+fn author_ai(request: str, jargon: bool) -> str
+    needs { Secrets, Platform, std.Unsafe, std.sys.Env, std.sys.Process, std.sys.Fs } fails { DbError } {
+    let cfg = config(profile())?
+    let table = cfg.get_table("summary") ?? cfg.clone()
+    let prompt = request.clone()
+    for _ in 0..2u64 {
+        let text = ask(table,"Escreva em português do Brasil. Responda exclusivamente no formato pedido, sem comentários e sem cercas de código.",prompt,false)?.trim()
+        let a = Author {}
+        if !text.is_empty() && (jargon || parse_author(mut a,text)) { return text }
+        prompt.push("\n\nCorrija o formato. Respeite as regras de títulos, tabela, checklist, seções vazias e timestamps.")
+    }
+    fail .Query
+}
+
+fn author_screen(d: Desk, mut v: ui.View<Event>, t: Ink) {
+    let a = d.author
+    v.scroll("profile",ui.Box { gap: 7.0, h: .Fill }) { mut v =>
+        v.text("head","Atas na língua da sua profissão",t.h)
+        v.text_box("help","Descreva seu perfil e o ScribaDev escreve as instruções (prompt.md) que moldam o resumo das reuniões.",.Fill,.Hug,t.muted)
+        v.row("base",ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.text("label","Perfil base",t.normal)
+            v.button_styled("base",profession_names()[a.base],t.btn,.AuthorBase)
+        }
+        let titles = ["Cargo / função","Área / segmento","Stack / ferramentas","Jargão e termos frequentes","O que não pode faltar na ata"]
+        for i in 0..5u64 {
+            v.row_ix(i,ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                v.text_box("title",titles[i],.Fixed(194.0),.Hug,t.normal)
+                v.field("value",titles[i],a.fields[i],ui.FieldSpec { style: t.field }) { move s => Event.AuthorField(i,move s) }
+            }
+        }
+        v.button_styled("terms","Sugerir termos com IA",t.btn,.AuthorAction("jargon"))
+        if !d.hours {
+            v.text("new","Novo: apontamento de horas (opcional)",t.accent)
+            v.button_styled("hours",if a.hours { "☑  Ativar o apontamento de horas ao aplicar" } else { "☐  Ativar o apontamento de horas ao aplicar" },t.btn,.AuthorAction("hours"))
+        }
+        v.row("actions",ui.Box { gap: 6.0 }) { mut v =>
+            v.button_styled("ai","Gerar com IA (recomendado)",t.primary,.AuthorAction("generate"))
+            v.button_styled("template","Usar modelo pronto",t.btn,.AuthorAction("template"))
+            v.space()
+            v.button_styled("apply","Aplicar",t.btn,.AuthorAction("apply"))
+        }
+        v.text("preview","Prévia do prompt (o que vai reger as suas atas)",t.h)
+        v.text_box("words",a.words,.Fill,.Hug,t.muted)
+        let lines = a.prompt.lines()
+        for i in 0..lines.len() { v.text_box("line-$i",lines[i],.Fill,.Hug,t.normal) }
+    }
+}
+
+test "profile templates, vocabulary, persistence and AI checks" {
+    let a = Author { fields: ["Analista","TI","SQL, Rust","Rust;BI","Prazo"] }
+    for i in 0..5u64 {
+        a.base = i
+        prepare_template(mut a)
+        assert !a.prompt.contains("{context_line}") && !a.prompt.contains("{jargon_hint}")
+        if i == 0 { assert a.words == abap_words() } else { assert a.words == "SQL Rust BI" && a.prompt.contains("Prazo") }
+        let data = author_json(a) catch { _ => "" }
+        let b = previous_author(std.bytes.of_str("{\"profile\":$data}"))
+        assert b.base == i && b.fields[3] == "Rust;BI"
+        assert !profile_request(a,false).contains("{must_have}")
+    }
+    assert !parse_author(mut a,"## Erro")
+    let text = "HOTWORDS: API\n${default_prompt()}"
+    assert parse_author(mut a,text) && a.words == "API"
+}

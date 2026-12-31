@@ -1,0 +1,14 @@
+namespace scriba
+
+@export("scriba_cosine")
+pub fn cosine_ffi(a: [f32], b: [f32]) -> f64 { cosine(a,b) }
+
+@export("scriba_assign")
+pub fn assign_ffi(segments: [Span], voices: [Span], mut out: [i32]) -> bool {
+    assign(segments,voices,mut out)
+}
+
+@export("scriba_combine")
+pub fn combine_ffi(a: [f32], na: i32, b: [f32], nb: i32, mut out: [f32]) -> bool {
+    combine(a,na,b,nb,mut out)
+}

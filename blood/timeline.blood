@@ -13,7 +13,6 @@ priv fn ordered(times: [Span]) -> bool {
 
 // Keep original speaker order on ties. Only skip a finished prefix when
 // subsequent segments cannot move backwards (imports may be unordered).
-@export("scriba_assign")
 pub fn assign(segments: [Span], voices: [Span], mut out: [i32]) -> bool {
     if out.len != segments.len { return false }
     let sorted = ordered(voices)

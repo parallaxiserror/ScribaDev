@@ -1,0 +1,16 @@
+namespace scriba_cli
+
+fn profile() -> str needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("LOCALAPPDATA") is .Some(dir) { return std.path.join(dir,"ScribaDev") }
+    if std.sys.Env.var_non_empty("USERPROFILE") is .Some(dir) { return std.path.join(dir,"ScribaDev") }
+    ""
+}
+fn documents() -> str needs { Platform, std.sys.Env } {
+    let path = Vec.filled<u16>(260,0)
+    if Platform.special_folder(0,5,0,0,mut path) != 0 { return "" }
+    let n: u64 = 0
+    while n < path.len() && path[n] != 0 { n += 1 }
+    std.utf16.utf16_to_utf8_strict(path[0..n]) catch { _ => "" }
+}
+
+fn flavor() -> std.path.PathFlavor { .Windows }

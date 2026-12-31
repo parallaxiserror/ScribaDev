@@ -1,0 +1,145 @@
+namespace scriba_cli
+
+extern service Tiny {
+    @indirect fn load(fnptr: u64, @ptr model: [u8], n: u64, @ptr vad: [u8], len: u64, @ptr mut error: [u8], cap: u64) -> u64
+    @indirect fn threads(fnptr: u64, model: u64, n: u32)
+    @indirect fn lid(fnptr: u64, @ptr model: [u8], n: u64) -> u64
+    @indirect fn vad(fnptr: u64, model: u64, @ptr data: [u8], n: u64) -> i32
+    @indirect fn detect(fnptr: u64, model: u64, @ptr data: [f32], n: u64, langs: std.ffi.CStr, @ptr mut out: [u8], cap: u64, score: u64) -> i32
+    @indirect fn create(fnptr: u64, model: u64, @ptr code: [u8], beam: u32, @ptr mut error: [u8], cap: u64) -> u64
+    @indirect fn prompt(fnptr: u64, file: u64, @ptr prompt: [u8], a: u64, b: u64, weight: f32)
+    @indirect fn push(fnptr: u64, file: u64, @ptr data: [f32], n: u64)
+    @indirect fn next(fnptr: u64, file: u64) -> u64
+    @indirect fn version(fnptr: u64) -> u32
+    @indirect fn call(fnptr: u64, handle: u64)
+}
+
+struct Compact {
+    lib: u64 = 0
+    model: u64 = 0
+    lid: u64 = 0
+    lang: str = ""
+    create: u64 = 0
+    prompt: u64 = 0
+    push: u64 = 0
+    next: u64 = 0
+    finish: u64 = 0
+    free: u64 = 0
+    free_lid: u64 = 0
+    free_file: u64 = 0
+    detect: u64 = 0
+}
+
+fn close_tiny(m: Compact) needs { Tiny, Library } {
+    if m.lid != 0 { Tiny.call(m.free_lid,m.lid) }
+    if m.model != 0 { Tiny.call(m.free,m.model) }
+    if m.lib != 0 { let _ = Library.unload(m.lib) }
+}
+
+fn load_tiny(opt: Speech, cores: i32) -> Compact needs { Tiny, Library, Platform, std.sys.Fs, std.sys.Env } fails { SpeechError } {
+    let lang = std.text.lower(opt.language.trim()).replace("_","-").split("-")[0].clone()
+    if lang == "auto" { lang = "" }
+    if !lang.is_empty() && lang != "pt" && lang != "es" && lang != "it" && lang != "en" { fail .Config }
+    let (lib,package) = open_verified(tiny_folder())?
+    let m = Compact { lib, lang }
+    let ready = false
+    defer { if !ready { close_tiny(m) } }
+    let version = Platform.symbol(lib,c"tinyasr_version")
+    if version == 0 || Tiny.version(version) != 10 { fail .Engine }
+    m.free = Platform.symbol(lib,c"tinyasr_free")
+    m.free_lid = Platform.symbol(lib,c"tinylid_free")
+    m.free_file = Platform.symbol(lib,c"tinyasr_file_free")
+    m.create = Platform.symbol(lib,c"tinyasr_file_new")
+    m.prompt = Platform.symbol(lib,c"tinyasr_file_set_context")
+    m.push = Platform.symbol(lib,c"tinyasr_file_push")
+    m.next = Platform.symbol(lib,c"tinyasr_file_next")
+    m.finish = Platform.symbol(lib,c"tinyasr_file_finish")
+    m.detect = Platform.symbol(lib,c"tinylid_detect")
+    let load = Platform.symbol(lib,c"tinyasr_load")
+    let threads = Platform.symbol(lib,c"tinyasr_set_threads")
+    let lid = Platform.symbol(lib,c"tinylid_load")
+    let vad = Platform.symbol(lib,c"tinylid_set_vad")
+    let lid_threads = Platform.symbol(lib,c"tinylid_set_threads")
+    for addr in [m.free,m.free_lid,m.free_file,m.create,m.prompt,m.push,m.next,m.finish,m.detect,load,threads,lid,vad,lid_threads] {
+        if addr == 0 { fail .Engine }
+    }
+    let workers = std.num.clamp(scriba.threads(opt.threads,cores,true),1,32).to_u32()
+    let error = Vec.filled<u8>(512,0)
+    m.model = Tiny.load(load,package.voice,package.voice.len(),package.vad,package.vad.len(),mut error,512)
+    if m.model == 0 { fail .Model }
+    Tiny.threads(threads,m.model,workers)
+    if m.lang.is_empty() {
+        m.lid = Tiny.lid(lid,package.lid,package.lid.len())
+        if m.lid == 0 || Tiny.vad(vad,m.lid,package.vad,package.vad.len()) != 0 { fail .Model }
+        Tiny.threads(lid_threads,m.lid,workers)
+    }
+    ready = true
+    m.clone()
+}
+
+fn cstring(p: u64) -> Vec<u8> needs { std.Unsafe } fails { SpeechError } {
+    let ptr = std.ffi.Ptr.from_raw<u8>(p)
+    let out = Vec.new<u8>()
+    for j in 0..16777216u64 {
+        let b = ptr.read_at(j)
+        if b == 0 { return out }
+        out.push(b)
+    }
+    fail .Infer
+}
+
+struct TinyTrack { file: u64 = 0, skip: f64 = 0.0, code: str = "", last: str = "" }
+
+fn drain_tiny(m: Compact, mut track: TinyTrack, duration: f64, who: str, offset: f64, mut timeline: Timeline)
+    needs { std.Unsafe, Tiny } fails { SpeechError } {
+    loop {
+        let ptr = Tiny.next(m.next,track.file)
+        if ptr == 0 { break }
+        let raw = cstring(ptr)?
+        let words = std.json.Cursor.new(raw)
+        let text = ""
+        let begin: f64 = 0.0
+        let end: f64 = 0.0
+        loop {
+            let word = words.next_elem() catch { _ => fail .Infer }
+            let start = if word is .Some(w) { w.f64_or("start",0.0) catch { _ => fail .Infer } } else { 0.0 }
+            if !text.is_empty() && (word.is_none() || start-end > 0.6 || end-begin >= 3.0 ||
+                text.ends_with(".") || text.ends_with("?") || text.ends_with("!")) {
+                let finish = std.num.min(track.skip+end,duration)
+                if finish > track.skip+begin && text != track.last {
+                    timeline.turns.push(Turn { start: offset+track.skip+begin, end: offset+finish, speaker: who.clone(), text: text.clone() })
+                    track.last = text.clone()
+                }
+                text = ""
+            }
+            let .Some(w) = word else { break }
+            let token = w.str_or("text","") catch { _ => fail .Infer }
+            if token.is_empty() { continue }
+            if text.is_empty() { begin = start }
+            else if !(w.bool_or("join",false) catch { _ => false }) { text.push(" ") }
+            end = std.num.max(begin+0.01,w.f64_or("end",0.0) catch { _ => fail .Infer })
+            text.push(token)
+        }
+    }
+}
+
+fn push_tiny(m: Compact, s: Speech, mut track: TinyTrack, samples: [f32]) needs { Tiny } fails { SpeechError } {
+    if track.file == 0 {
+        track.code = m.lang.clone()
+        if m.lid != 0 {
+            let code = Vec.filled<u8>(32,0)
+            if Tiny.detect(m.detect,m.lid,samples,samples.len,c"pt,es,it,en",mut code,32,0) < 0 { fail .Infer }
+            let n: u64 = 0
+            while n < 32 && code[n] != 0 { n += 1 }
+            if n == 0 { track.skip += samples.len.to_f64()/16000.0
+                return
+            }
+            track.code = std.text.from_utf8_slice(code[0..n]) catch { _ => fail .Infer }
+        }
+        let err = Vec.filled<u8>(512,0)
+        track.file = Tiny.create(m.create,m.model,terminated(track.code),s.beam.to_u32(),mut err,512)
+        if track.file == 0 { fail .Infer }
+        if !s.prompt.is_empty() { Tiny.prompt(m.prompt,track.file,terminated(s.prompt),0,0,0.0) }
+    }
+    Tiny.push(m.push,track.file,samples,samples.len)
+}

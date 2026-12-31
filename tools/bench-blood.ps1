@@ -5,6 +5,8 @@ param(
     [string]$Candidate='build/port',
     [string]$Output='build/blood-results.csv',
     [string]$ExperimentalASR,
+    [switch]$Desktop,
+    [string]$TinyPlugin,
     [ValidateRange(3,100)][int]$Rounds=5
 )
 $ErrorActionPreference='Stop'
@@ -38,13 +40,18 @@ public static class ScribaBenchMode {
     $runs=@((Resolve-Path $Reference).Path,(Resolve-Path $Candidate).Path)
     $profile=New-Item -ItemType Directory -Path "build/bench-$([guid]::NewGuid().ToString('N'))"
     foreach($bin in $runs){
+        if($Desktop -and $bin -eq $runs[1]){
+            if(!(Test-Path "$bin/scribadev.exe") -or !(Test-Path "$bin/scriba_whisper.dll") -or
+                (Test-Path "$bin/Qt*.dll") -or (Test-Path "$bin/scriba_desktop.dll")){throw "Pacote Blood inválido em $bin"}
+            continue
+        }
         cmake "-Druntime=$bin" -P native/check_qt_runtime.cmake
         if($LASTEXITCODE){throw "Qt incompleto em $bin"}
         foreach($file in 'ScribaDevApp.exe','scriba_desktop.dll','scriba-wav.exe','scribadev.exe','check-speech.exe'){
             if(!(Test-Path -LiteralPath "$bin/$file")){throw "Falta $file em $bin"}
         }
     }
-    if(!(Test-Path "$($runs[1])/scriba_blood.dll")){throw 'DLL Blood ausente'}
+    if(!$Desktop -and !(Test-Path "$($runs[1])/scriba_blood.dll")){throw 'DLL Blood ausente'}
     if(Test-Path "$($runs[0])/scriba_blood.dll"){throw 'Use uma referência C++ em diretório separado'}
     $fixture=(Resolve-Path tests/fixtures/reuniao_exemplo).Path
     $model=(Resolve-Path build/speech/ggml-tiny.bin).Path
@@ -76,6 +83,18 @@ public static class ScribaBenchMode {
         doctor=@('scribadev.exe','doctor','--ui')
         speech=@('check-speech.exe',$fixture,$model)
     }
+    if($Desktop){
+        if($ExperimentalASR){throw 'Teste Phonema separadamente.'}
+        foreach($t in 'speech','wav'){$tasks.Remove($t)}
+        $tasks.whisper=@('scribadev.exe','transcribe')
+        if($TinyPlugin){
+            foreach($k in 0,1){
+                $plugins=New-Item -Type Directory -Path "$profile/$k/ScribaDev/plugins/tinyasr" -Force
+                Copy-Item -Recurse -LiteralPath $TinyPlugin -Destination "$plugins/api10-r1"
+            }
+            $tasks.tinyasr=@('scribadev.exe','transcribe')
+        }
+    }
     if($ExperimentalASR){
         $asr=(Resolve-Path $ExperimentalASR).Path
         $tasks.greedy=@('scribadev.exe','transcribe')
@@ -89,6 +108,12 @@ public static class ScribaBenchMode {
                 $exe="$bin/$($command[0])"
                 if($task -eq 'hourExport'){$command+=@('--out',"$profile/$k/export")}
                 if($task -eq 'hourImport'){$command+=@("$profile/$k/export/Apontamento_2026-07.xlsx",'--dry-run')}
+                if($task -in 'whisper','tinyasr'){
+                    $session=New-Item -Type Directory "$profile/$k/$task-$i"
+                    Copy-Item "$fixture/meta.json","$fixture/mic.wav" -Destination $session
+                    $chosen=if($task -eq 'whisper'){$model}else{'tinyasr'}
+                    $command+=@($session.FullName,'--model',$chosen,'--cpu')
+                }
                 if($task -eq 'greedy'){
                     $session=New-Item -Type Directory "$profile/$k/audio-$i" -Force
                     Copy-Item "$fixture/meta.json","$fixture/mic.wav" -Destination $session
@@ -126,6 +151,15 @@ public static class ScribaBenchMode {
                         $outputs[$task]=$text
                     }
                     $engine=@('C++','Blood+Qt')[$k]
+                    if($Desktop -and $k){$engine='Blood'}
+                    if($task -in 'whisper','tinyasr'){
+                        $lines=Get-Content "$session/transcript.json" -Raw | ConvertFrom-Json
+                        $spoken=($lines.text -join ' ').Trim()
+                        if(!$spoken){throw "Transcrição vazia em $engine"}
+                        if(!$i){Write-Host "$engine - $task - $spoken"}
+                        if($outputs.ContainsKey($task) -and $spoken -cne $outputs[$task]){throw "Texto divergente em $task"}
+                        $outputs[$task]=$spoken
+                    }
                     if($task.StartsWith('hour')){
                         $value=$stdout.Result.ReplaceLineEndings().Trim().Replace("$profile/$k","PROFILE").Replace("$profile\$k","PROFILE")
                         if($task -eq 'hourExport'){$value=(Get-FileHash $stdout.Result.Trim().Substring(11)).Hash}
@@ -151,7 +185,7 @@ public static class ScribaBenchMode {
             }
         }
     }
-    $data | Export-Csv -LiteralPath $Output
+    $data | Select-Object Test,Engine,Round,@{Name='WallMs';Expression={$_.WallMs.ToString('F3',[Globalization.CultureInfo]::InvariantCulture)}},PeakBytes | Export-Csv -LiteralPath $Output
     $data | Group-Object Test,Engine | ForEach-Object {
         $mid=[math]::Floor($Rounds/2)
         $time=@($_.Group.WallMs | Sort-Object)

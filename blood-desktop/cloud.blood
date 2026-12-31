@@ -1,0 +1,73 @@
+namespace scriba_cli
+
+fn wav_payload(samples: [f32]) -> Vec<u8> fails { SpeechError } {
+    if samples.len == 0 || samples.len > 9600000 { fail .Audio }
+    let wave: Vec<u8> = [82,73,70,70,0,0,0,0,87,65,86,69,102,109,116,32,16,0,0,0,1,0,1,0,
+        128,62,0,0,0,125,0,0,2,0,16,0,100,97,116,97,0,0,0,0]
+    if !scriba.wave_patch(mut wave,2*samples.len) { fail .Audio }
+    let pcm = Vec.filled<u8>(2*samples.len,0)
+    for i in 0..samples.len {
+        let signed = std.num.clamp((samples[i]*32768.0).round().to_i32(),-32768,32767)
+        let n = (signed+65536)%65536
+        pcm[i*2] = (n%256).to_u8()
+        pcm[i*2+1] = (n/256).to_u8()
+    }
+    wave.append_cloned(pcm)
+    wave
+}
+
+fn parse_segments(text: str, seconds: f64, offset: f64, who: str, mut timeline: Timeline) fails { SpeechError } {
+    let bytes = std.bytes.of_str(text)
+    let root = std.json.Cursor.new(bytes)
+    let items = root.field("segments") catch { _ => fail .Infer }
+    loop {
+        let .Some(row) = items.next_elem() catch { _ => fail .Infer } else { break }
+        let word = (row.str_or("text","") catch { _ => fail .Infer }).trim()
+        if word.is_empty() { continue }
+        let a = row.f64_or("start",-1.0) catch { _ => fail .Infer }
+        let b = row.f64_or("end",-1.0) catch { _ => fail .Infer }
+        if !(a >= 0.0 && b >= a && a <= seconds+1.0) { fail .Infer }
+        timeline.turns.push(Turn { speaker: who.clone(), text: word, start: offset+std.num.min(a,seconds), end: offset+std.num.min(b,seconds) })
+    }
+}
+
+// Called only for a profile explicitly selecting the cloud engine. The child
+// accepts the request on stdin. Its working directory is private to this chunk.
+fn upload_chunk(s: Speech, samples: [f32], who: str, shift: f64, mut timeline: Timeline)
+    needs { Secrets, Platform, std.Unsafe, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { SpeechError } {
+    if !s.cloud || !endpoint_allowed(s.endpoint) || s.model.is_empty() { fail .Config }
+    let token = credential(s.key) catch { _ => fail .Config }
+    if token.is_empty() { fail .Config }
+    for c in token.chars() { if c < 33 || c > 126 { fail .Config } }
+    let curl = if flavor() == .Windows { std.path.join(std.sys.Env.var_non_empty("SystemRoot") ?? "C:/Windows","System32/curl.exe") } else { "/usr/bin/curl" }
+    if !std.path.is_abs_in(flavor(),curl) { fail .Config }
+    let dir = std.path.join(profile(),".audio-${std.sys.Clock.now()}")
+    if !std.path.is_abs_in(flavor(),dir) { fail .Config }
+    std.sys.Fs.create_dir(dir) catch { _ => fail .Save }
+    defer { std.sys.Fs.remove_tree(dir) catch { _ => () } }
+    store_file(std.path.join(dir,"chunk.wav"),wav_payload(samples)?) catch { _ => fail .Save }
+    let cmd = std.sys.command(curl)
+    cmd.cwd = dir.clone()
+    cmd.timeout_ns = 305000000000
+    cmd.args = ["--disable","--fail","--silent","--globoff","--max-filesize","8388608","--max-time","300",
+        "--proto","=http,https","--config","-","--write-out","\\n%{http_code}","--url","${s.endpoint}/audio/transcriptions"]
+    let request = "header = \"Authorization: Bearer ${cfg_quote(token)}\"\nform-string = \"model=${cfg_quote(s.model)}\"\nform-string = \"response_format=verbose_json\"\n"
+    if !s.language.is_empty() && s.language != "auto" { request.push("form-string = \"language=${cfg_quote(s.language)}\"\n") }
+    if !s.prompt.is_empty() { request.push("form-string = \"prompt=${cfg_quote(s.prompt)}\"\n") }
+    request.push("form = \"file=@chunk.wav;type=audio/wav\"\n")
+    let result = send_request(cmd,request) catch { _ => fail .Infer }
+    if result.len() < 5 || result.byte(result.len()-4) != 10 || result.byte(result.len()-3) != 50 { fail .Infer }
+    parse_segments(result[0..result.len()-4].clone(),samples.len.to_f64()/16000.0,shift,who,mut timeline)?
+}
+
+test "cloud WAV payload and checked provider times" {
+    let bytes = wav_payload([-1.0,1.0]) catch { _ => [] }
+    assert bytes.len() == 48
+    assert scriba.wave_format(bytes[0..44]) && scriba.le32(bytes,40) == 4
+    assert scriba.le16(bytes,44) == 32768 && scriba.le16(bytes,46) == 32767
+    let t = Timeline {}
+    let ok = "{\"segments\":[{\"start\":0.25,\"end\":3,\"text\":\" Olá \"}]}"
+    assert (try parse_segments(ok,2.0,5.0,"Eu",mut t)).is_ok()
+    assert t.turns[0].start == 5.25 && t.turns[0].end == 7.0
+    assert (try parse_segments(ok.replace("0.25","-1"),2.0,0.0,"Eu",mut t)).is_err()
+}

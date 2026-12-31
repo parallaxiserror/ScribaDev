@@ -1,0 +1,10 @@
+namespace scriba
+
+@export("scriba_decide")
+pub fn decide_ffi(idle: bool, grace: bool, active: bool, different: bool,
+    changed: bool, closed: bool, held: bool, window: bool, title: bool,
+    same: bool, observed: bool, now: f64, deadline: f64, since: f64,
+    maximum: f64, threshold: f64, gap: f64) -> Action {
+    decide(idle,grace,active,different,changed,closed,held,window,title,
+        same,observed,now,deadline,since,maximum,threshold,gap)
+}

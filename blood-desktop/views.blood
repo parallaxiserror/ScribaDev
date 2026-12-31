@@ -1,0 +1,160 @@
+namespace scriba_cli
+
+@derive(Copy)
+struct Ink {
+    console: ui.StyleId
+    error: ui.StyleId
+    warning: ui.StyleId
+    root: ui.StyleId
+    tab: ui.StyleId
+    selected: ui.StyleId
+    stripe: ui.StyleId
+    border: ui.StyleId
+    deal: ui.StyleId
+    head: ui.StyleId
+    gear: ui.StyleId
+    normal: ui.StyleId
+    muted: ui.StyleId
+    title: ui.StyleId
+    h: ui.StyleId
+    btn: ui.StyleId
+    primary: ui.StyleId
+    box: ui.StyleId
+    band: ui.StyleId
+    card: ui.StyleId
+    field: ui.StyleId
+    accent: ui.StyleId
+}
+
+fn hue(values: Map<str,str>, name: str) -> ui.Color {
+    let s = values.get_cloned(name) ?? "#000000"
+    let rgb = std.num.parse_u64_radix(s[1..s.len()],16) catch { _ => 0 }
+    ui.Color.from_rgb(rgb.to_u32(),1.0)
+}
+
+fn palette(d: Desk, mut v: ui.View<Event>) -> Ink {
+    let values = Map.new<str,str>()
+    for line in scriba.theme_text(d.theme,true,d.zoom).lines() {
+        let .Some(p) = std.text.find_sub_in(line,0,line.len(),"=") else { continue }
+        values.insert(line[0..p].clone(),line[p+1..line.len()].clone())
+    }
+    let z = d.zoom.to_f32()
+    let bg = hue(values,"bg")
+    let surface = hue(values,"surface")
+    let text = hue(values,"text")
+    let accent = hue(values,"accent")
+    let muted = hue(values,"muted")
+    let border = hue(values,"border")
+    let r = (std.num.parse_u32(values.get_cloned("radius") ?? "8") catch { _ => 8 }).to_f32()
+    let label = ui.Style { color: .Some(text), font: ui.Font.sized(12.0*z,0) }
+    let button = ui.Style { bg: .Some(surface), hover_bg: .Some(hue(values,"field")),
+        pressed_bg: .Some(hue(values,"selection_bg")), border: .Some(border), border_w: 1.0,
+        radius: r, pad: ui.Insets.xy(14.0,7.0), ..label }
+    let panel = ui.Style { bg: .Some(surface), radius: r+2.0, pad: ui.Insets.xy(14.0,10.0) }
+    let pad = if d.panel == .Setup { ui.Insets.xy(31.0,23.0) }
+        else if d.panel == .Log { ui.Insets.xy(12.0,8.0) }
+        else if d.panel == .Settings || d.panel == .Notes { ui.Insets.xy(14.0,10.0) } else { ui.Insets.xy(18.0,14.0) }
+    Ink {
+        console: v.style(ui.Style { bg: .Some(hue(values,"code_bg")), ..panel }),
+        error: v.style(ui.Style { color: .Some(hue(values,"code_err")), ..label }),
+        warning: v.style(ui.Style { color: .Some(hue(values,"warn")), ..label }),
+        root: v.style(ui.Style { bg: .Some(bg), pad }),
+        tab: v.style(ui.Style { pad: ui.Insets.xy(10.0,6.0), color: .Some(muted), radius: 3.0, ..button }),
+        selected: v.style(ui.Style { pad: ui.Insets.xy(10.0,6.0), radius: 3.0, ..button }),
+        stripe: v.style(ui.Style { bg: .Some(hue(values,"selection_bg")), pad: ui.Insets.xy(12.0,4.0) }),
+        border: v.style(ui.Style { border: .Some(border), border_w: 1.0, radius: 5.0, pad: ui.Insets.xy(1.0,1.0) }),
+        deal: v.style(ui.Style { color: .Some(text), font: ui.Font.sized(18.0*z,ui.FACE_BOLD) }),
+        head: v.style(ui.Style { bg: .Some(surface), pad: ui.Insets.xy(12.0,5.0) }),
+        gear: v.style(ui.Style { pad: ui.Insets.xy(2.0,2.0), font: ui.Font.sized(15.0,0), bg: .Some(bg), border_w: 0.0, ..button }),
+        normal: v.style(label),
+        muted: v.style(ui.Style { color: .Some(muted), font: ui.Font.sized(11.0*z,0) }),
+        title: v.style(ui.Style { color: .Some(text), font: ui.Font.sized(20.0*z,ui.FACE_BOLD) }),
+        h: v.style(ui.Style { color: .Some(text), font: ui.Font.sized(12.0*z,ui.FACE_BOLD) }),
+        btn: v.style(button),
+        primary: v.style(ui.Style { bg: .Some(accent), color: .Some(hue(values,"on_accent")),
+            hover_bg: .Some(hue(values,"accent_hover")), pressed_bg: .Some(hue(values,"accent_press")),
+            font: ui.Font.sized(12.0*z,ui.FACE_BOLD), border_w: 0.0, ..button }),
+        box: v.style(panel),
+        band: v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(hue(values,"field")), pad: ui.Insets.xy(9.0,6.0) }),
+        card: v.style(ui.Style { border: .Some(accent), border_w: 1.0, ..panel }),
+        field: v.style(ui.Style { bg: .Some(hue(values,"field")), color: .Some(text), border: .Some(border),
+            border_w: 1.0, radius: r, pad: ui.Insets.xy(10.0,6.0), ..label }),
+        accent: v.style(ui.Style { color: .Some(accent), font: ui.Font.sized(14.0*z,ui.FACE_BOLD) })
+    }
+}
+
+fn field_input(d: Desk, mut v: ui.View<Event>, ink: Ink, index: u64, title: str) {
+    v.field("edit-$index",title,d.inputs[index],ui.FieldSpec { style: ink.field }) { move t => Event.Edit(index,move t) }
+}
+
+fn field_row(d: Desk, mut v: ui.View<Event>, ink: Ink, index: u64, title: str) {
+    v.row_ix(index,ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        v.text_box("name",title,.Fixed(125.0),.Hug,ink.normal)
+        field_input(d,mut v,ink,index,title)
+    }
+}
+
+fn meetings(d: Desk, mut v: ui.View<Event>, ink: Ink) {
+    if d.board.rows.is_empty() { v.text("empty","Nenhuma reunião encontrada.",ink.muted) }
+    for i in 0..d.board.rows.len() {
+        let m = d.board.rows[i]
+        v.row_ix(i,ui.Box { style: ink.band, gap: 8.0, align: .Center }) { mut v =>
+            v.on_click(.Open(i))
+            v.text("folder","  ▱ ",ink.muted)
+            v.col("meta",ui.Box { gap: 2.0 }) { mut v =>
+                v.text("title",m.title,ink.h)
+                v.text("date","${display_time(m.start)}  ·  ${m.minutes}min  ·  ${m.people} part.",ink.muted)
+            }
+            if !m.client.is_empty() { v.text("client",m.client,ink.muted) }
+        }
+    }
+}
+
+fn home(d: Desk, mut v: ui.View<Event>, t: Ink) {
+    v.row("header",ui.Box { align: .Center }) { mut v =>
+        v.text("name","ScribaDev",t.title)
+        v.text("version"," v@app_version@",t.muted)
+        v.space()
+        v.button_box("notes","▱ Notas",.Fixed(84.0),.Fixed(30.0),t.primary,.Go(.Notes))
+        v.button_box("log","Log",.Fixed(54.0),.Fixed(32.0),t.btn,.Go(.Log))
+        v.button_box("settings","⚙",.Fixed(35.0),.Fixed(32.0),t.gear,.Go(.Settings))
+    }
+    v.row("call",ui.Box { align: .Center, gap: 10.0, style: t.box, h: .Fixed(54.0) }) { mut v =>
+        if d.session.is_some() {
+            v.text("status","●  Gravando  ${two(d.timer/60)}:${two(d.timer%60)}",t.h)
+        } else if d.monitor.current.name.is_empty() { v.text("status","   ●     Nenhuma ligação em andamento",t.muted) }
+        else { v.text("status","●    ${d.monitor.current.name} em andamento",t.accent) }
+        v.space()
+        if d.session.is_some() { v.button_styled("restart","Nova call",t.btn,.Restart) }
+        v.button_box("audio",if d.session.is_some() { "■  Parar" } else { "◉ Gravar agora" },.Fixed(124.0),.Fixed(30.0),t.primary,.Record)
+    }
+    v.row("stats",ui.Box { align: .Center, gap: 20.0, style: t.box, h: .Fixed(34.0) }) { mut v =>
+        v.text("meetings","▢  ${d.board.total} reuniões",t.normal)
+        v.text("minutes","${d.board.minutes}min gravadas",t.normal)
+        v.text("clients","${d.board.clients} clientes",t.normal)
+    }
+    v.scroll("body",ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+        v.col("recent",ui.Box { style: t.card, gap: 6.0 }) { mut v =>
+            v.row("bar",ui.Box { align: .Center }) { mut v =>
+                v.text("title","Notas · reuniões recentes",t.h)
+                v.space()
+                v.button_box("open","〉 Abrir",.Fixed(81.0),.Fixed(32.0),t.btn,.Go(.Notes))
+            }
+            meetings(d,mut v,t)
+        }
+        v.text("label","Minhas pendências",t.h)
+        if d.board.tasks.is_empty() { v.text("none","Nada pendente por aqui. ✓",t.muted) }
+        for i in 0..d.board.tasks.len() {
+            v.row_ix(i,ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.button_styled("check","✓",t.btn,.Complete(i))
+                v.text("task",d.board.tasks[i].detail,t.normal)
+            }
+        }
+    }
+    v.row("footer",ui.Box { align: .Center }) { mut v =>
+        v.text("services","  〉   Serviços",t.accent)
+        v.on_click(.Go(.Services))
+        v.space()
+        if d.hours { v.button_styled("times","Apontamentos",t.btn,.Go(.Hours)) }
+    }
+}

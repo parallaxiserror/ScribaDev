@@ -1,0 +1,49 @@
+namespace scriba_cli
+
+extern service Titles {
+    fn trusted() -> u8 = "AXIsProcessTrusted"
+    fn app(pid: i32) -> u64 = "AXUIElementCreateApplication"
+    fn timeout(element: u64, sec: f32) -> i32 = "AXUIElementSetMessagingTimeout"
+    fn attribute(element: u64, key: u64, mut value: u64) -> i32 = "AXUIElementCopyAttributeValue"
+    fn string(allocator: u64, @ptr data: [u8], encoding: u32) -> u64 = "CFStringCreateWithCString"
+    fn kind(obj: u64) -> u64 = "CFGetTypeID"
+    fn array_kind() -> u64 = "CFArrayGetTypeID"
+    fn string_kind() -> u64 = "CFStringGetTypeID"
+    fn count(array: u64) -> i64 = "CFArrayGetCount"
+    fn item(array: u64, index: i64) -> u64 = "CFArrayGetValueAtIndex"
+}
+
+fn window_titles(app: Endpoint) -> Vec<str> needs { Titles, Library, Power } {
+    let result = Vec.new<str>()
+    if Titles.trusted() == 0 { return result }
+    let pid = std.num.parse_i32(app.id) catch { _ => return result }
+    let client = Titles.app(pid)
+    if client == 0 { return result }
+    defer { Power.release(client) }
+    let windows = Titles.string(0,terminated("AXWindows"),0x08000100)
+    if windows == 0 { return result }
+    defer { Power.release(windows) }
+    let key = Titles.string(0,terminated("AXTitle"),0x08000100)
+    if key == 0 { return result }
+    defer { Power.release(key) }
+    let _ = Titles.timeout(client,0.2)
+    let list: u64 = 0
+    if Titles.attribute(client,windows,mut list) != 0 || list == 0 { return result }
+    defer { Power.release(list) }
+    if Titles.kind(list) != Titles.array_kind() { return result }
+    let buf = Vec.filled<u8>(8192,0)
+    for i in 0..Titles.count(list) {
+        let window = Titles.item(list,i)
+        if window == 0 { continue }
+        let _ = Titles.timeout(window,0.2)
+        let title: u64 = 0
+        if Titles.attribute(window,key,mut title) != 0 || title == 0 { continue }
+        defer { Power.release(title) }
+        if Titles.kind(title) != Titles.string_kind() || Power.copy(title,mut buf,8192,0x08000100) == 0 { continue }
+        let end: u64 = 0
+        while end < buf.len() && buf[end] != 0 { end += 1 }
+        let text = std.text.from_utf8_slice(buf[0..end]) catch { _ => continue }
+        result.push(text)
+    }
+    result
+}

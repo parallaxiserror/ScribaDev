@@ -1,0 +1,49 @@
+namespace scriba_cli
+
+fn app_dir() -> str needs { Platform } {
+    let n: u32 = 32768
+    let input = Vec.filled<u8>(32768,0)
+    let path = Vec.filled<u8>(32768,0)
+    if Platform.executable(mut input,mut n) != 0 || Platform.real(input,mut path) == 0 { return "" }
+    let end: u64 = 0
+    while end < path.len() && path[end] != 0 { end += 1 }
+    let exe = std.text.from_utf8_slice(path[0..end]) catch { _ => return "" }
+    std.path.parent(exe) catch { _ => "" }
+}
+
+fn load_module(dir: str, file: str) -> u64 needs { Platform } {
+    if !std.path.is_abs_in(.Posix,dir) { return 0 }
+    let prefix = if dir.ends_with("/Contents/MacOS") { "../Frameworks/" } else { "" }
+    Platform.load(terminated(std.path.join(dir,"${prefix}lib$file.dylib")),6)
+}
+
+fn load_engine(dir: str) -> u64 needs { Platform } { load_module(dir,"scriba_whisper") }
+
+extern service Power {
+    fn info() -> u64 = "IOPSCopyPowerSourcesInfo"
+    fn source(info: u64) -> u64 = "IOPSGetProvidingPowerSourceType"
+    fn release(ref: u64) = "CFRelease"
+    fn copy(ref: u64, @ptr mut buf: [u8], limit: i64, encoding: u32) -> u8 = "CFStringGetCString"
+}
+
+fn on_battery() -> bool needs { Power } {
+    let info = Power.info()
+    if info == 0 { return false }
+    defer { Power.release(info) }
+    let source = Power.source(info)
+    let buf = Vec.filled<u8>(64,0)
+    if source == 0 || Power.copy(source,mut buf,64,0x08000100) == 0 { return false }
+    let text = std.text.from_utf8_slice(buf) catch { _ => return false }
+    text.starts_with("Battery Power\u{0}")
+}
+
+extern service Capacity {
+    fn memory(name: std.ffi.CStr, mut out: u64, mut size: u64, input: u64, n: u64) -> i32 = "sysctlbyname"
+}
+
+fn ram_gb() -> f64 needs { Capacity } {
+    let bytes: u64 = 0
+    let size: u64 = 8
+    if Capacity.memory(c"hw.memsize",mut bytes,mut size,0,0) != 0 || size != 8 { return 0.0 }
+    bytes.to_f64()/1073741824.0
+}

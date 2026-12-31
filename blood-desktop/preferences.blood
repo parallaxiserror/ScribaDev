@@ -1,0 +1,175 @@
+namespace scriba_cli
+
+struct Setting {
+    tab: u64
+    table: str
+    key: str
+    label: str
+    kind: str
+    value: str
+    low: f64 = 0.0
+    high: f64 = 0.0
+}
+
+fn settings_form() -> Vec<Setting> {
+    let p = Vec.new<Setting>()
+    p.push(Setting { tab: 0, table: "audio", key: "mic_device", label: "Microfone", kind: "text", value: "" })
+    p.push(Setting { tab: 0, table: "audio", key: "loopback_device", label: "Áudio do sistema", kind: "text", value: "" })
+    p.push(Setting { tab: 0, table: "audio", key: "keep_audio", label: "Manter o áudio após transcrever", kind: "check", value: "true" })
+    p.push(Setting { tab: 0, table: "audio", key: "archive_format", label: "Formato do áudio", kind: "text", value: "opus" })
+    p.push(Setting { tab: 0, table: "audio", key: "retention_days", label: "Apagar gravação após (dias)", kind: "int", value: "30", low: 0.0, high: 3650.0 })
+    p.push(Setting { tab: 0, table: "audio", key: "prints_retention_days", label: "Apagar prints da call após (dias)", kind: "int", value: "0", low: 0.0, high: 3650.0 })
+    p.push(Setting { tab: 0, table: "diarization", key: "enabled", label: "Ativar diarização", kind: "check", value: "false" })
+    p.push(Setting { tab: 0, table: "diarization", key: "max_speakers", label: "Máx. de vozes", kind: "int", value: "0", low: 0.0, high: 50.0 })
+    p.push(Setting { tab: 0, table: "diarization", key: "min_speakers", label: "Mín. de vozes", kind: "int", value: "0", low: 0.0, high: 50.0 })
+    p.push(Setting { tab: 0, table: "diarization", key: "ask_speakers", label: "Perguntar nº de participantes ao fim", kind: "check", value: "true" })
+    p.push(Setting { tab: 0, table: "diarization", key: "ask_speakers_timeout", label: "Timeout da pergunta (s)", kind: "int", value: "90", low: 0.0, high: 600.0 })
+    p.push(Setting { tab: 0, table: "diarization", key: "chunk_minutes", label: "Diarizar em blocos de (min)", kind: "int", value: "3", low: 0.0, high: 60.0 })
+    p.push(Setting { tab: 0, table: "diarization", key: "only_on_ac", label: "Separar vozes só na tomada", kind: "check", value: "true" })
+    p.push(Setting { tab: 0, table: "ui", key: "overlay", label: "Pílula flutuante durante a gravação", kind: "check", value: "true" })
+    p.push(Setting { tab: 0, table: "ui", key: "hotkey", label: "Atalho gravar/parar", kind: "text", value: "" })
+    p.push(Setting { tab: 0, table: "ui", key: "hotkey_split", label: "Atalho nova call (dividir)", kind: "text", value: "" })
+    p.push(Setting { tab: 0, table: "ui", key: "print_key", label: "Tecla de print na call", kind: "text", value: "printscreen" })
+    p.push(Setting { tab: 0, table: "ui", key: "pending_window_days", label: "Pendências ativas: últimos (dias)", kind: "int", value: "30", low: 0.0, high: 3650.0 })
+    p.push(Setting { tab: 1, table: "whisper", key: "engine", label: "Motor", kind: "text", value: "local" })
+    p.push(Setting { tab: 1, table: "whisper", key: "live", label: "Transcrever ao vivo", kind: "check", value: "false" })
+    p.push(Setting { tab: 1, table: "whisper", key: "cloud_base_url", label: "Endpoint", kind: "text", value: "" })
+    p.push(Setting { tab: 1, table: "whisper", key: "cloud_api_key", label: "Chave da API", kind: "secret", value: "" })
+    p.push(Setting { tab: 1, table: "whisper", key: "cloud_model", label: "Modelo (nuvem)", kind: "text", value: "whisper-large-v3-turbo" })
+    p.push(Setting { tab: 1, table: "whisper", key: "device", label: "Dispositivo", kind: "text", value: "auto" })
+    p.push(Setting { tab: 1, table: "whisper", key: "batch_size", label: "Batch size", kind: "int", value: "4", low: 0.0, high: 64.0 })
+    p.push(Setting { tab: 1, table: "whisper", key: "beam_size", label: "Beam size", kind: "int", value: "3", low: 0.0, high: 10.0 })
+    p.push(Setting { tab: 1, table: "whisper", key: "cpu_threads", label: "Threads de CPU", kind: "int", value: "0", low: 0.0, high: 64.0 })
+    p.push(Setting { tab: 1, table: "whisper", key: "vad_filter", label: "Filtro de voz (VAD)", kind: "check", value: "true" })
+    p.push(Setting { tab: 1, table: "whisper", key: "vad_min_silence_ms", label: "VAD silêncio mín. (ms)", kind: "int", value: "0", low: 0.0, high: 5000.0 })
+    p.push(Setting { tab: 1, table: "whisper", key: "vad_threshold", label: "VAD limiar (0..1)", kind: "float", value: "0.0", low: 0.0, high: 1.0 })
+    p.push(Setting { tab: 2, table: "whisper", key: "vocab_fix", label: "Corrigir a grafia", kind: "check", value: "true" })
+    p.push(Setting { tab: 3, table: "summary", key: "enabled", label: "Gerar resumo (IA)", kind: "check", value: "true" })
+    p.push(Setting { tab: 3, table: "summary", key: "provider", label: "Provedor", kind: "text", value: "claude" })
+    p.push(Setting { tab: 3, table: "summary", key: "model", label: "Modelo (Claude)", kind: "text", value: "claude-sonnet-4-6" })
+    p.push(Setting { tab: 3, table: "summary", key: "chat_model", label: "Modelo do chat", kind: "text", value: "" })
+    p.push(Setting { tab: 3, table: "summary", key: "timeout_seconds", label: "Timeout (s)", kind: "int", value: "600", low: 30.0, high: 3600.0 })
+    p.push(Setting { tab: 3, table: "summary", key: "ollama_model", label: "Modelo", kind: "text", value: "llama3.1" })
+    p.push(Setting { tab: 3, table: "summary", key: "ollama_base_url", label: "Endpoint", kind: "text", value: "" })
+    p.push(Setting { tab: 3, table: "summary", key: "openai_model", label: "Modelo", kind: "text", value: "gpt-4o-mini" })
+    p.push(Setting { tab: 3, table: "summary", key: "openai_base_url", label: "Endpoint", kind: "text", value: "" })
+    p.push(Setting { tab: 3, table: "summary", key: "openai_api_key", label: "Chave da API", kind: "secret", value: "" })
+    p.push(Setting { tab: 4, table: "detection", key: "auto_record", label: "Gravar sozinho ao detectar a call", kind: "check", value: "false" })
+    p.push(Setting { tab: 4, table: "detection", key: "apps", label: "Apps (desktop)", kind: "text", value: "teams, zoom" })
+    p.push(Setting { tab: 4, table: "detection", key: "browsers", label: "Navegadores", kind: "text", value: "chrome, msedge, firefox, brave, opera, vivaldi" })
+    p.push(Setting { tab: 4, table: "detection", key: "browser_titles", label: "Títulos de reunião", kind: "text", value: "Meet, Microsoft Teams, Zoom, Webex" })
+    p.push(Setting { tab: 4, table: "detection", key: "poll_seconds", label: "Poll (s)", kind: "float", value: "2.0", low: 0.5, high: 60.0 })
+    p.push(Setting { tab: 4, table: "detection", key: "grace_seconds", label: "Tolerância / grace (s)", kind: "float", value: "8.0", low: 0.0, high: 120.0 })
+    p.push(Setting { tab: 4, table: "detection", key: "split_gap_seconds", label: "Gap p/ dividir call (s)", kind: "float", value: "3.0", low: 0.0, high: 60.0 })
+    p.push(Setting { tab: 4, table: "detection", key: "min_call_seconds", label: "Duração mínima (s)", kind: "float", value: "30.0", low: 0.0, high: 600.0 })
+    p.push(Setting { tab: 4, table: "detection", key: "max_call_hours", label: "Duração máxima (h)", kind: "float", value: "4.0", low: 0.5, high: 24.0 })
+    p.push(Setting { tab: 5, table: "output", key: "export_dir", label: "Notas (.md)", kind: "text", value: "" })
+    p.push(Setting { tab: 7, table: "timesheet", key: "suggest", label: "Sugestões automáticas:", kind: "check", value: "true" })
+    p.push(Setting { tab: 7, table: "timesheet", key: "round_minutes", label: "Arredondar horários (min):", kind: "int", value: "15", low: 0.0, high: 60.0 })
+    p.push(Setting { tab: 7, table: "timesheet", key: "min_meeting_minutes", label: "Reunião mínima (min):", kind: "int", value: "10", low: 0.0, high: 240.0 })
+    p.push(Setting { tab: 7, table: "timesheet", key: "default_client", label: "Cliente padrão:", kind: "text", value: "" })
+    p.push(Setting { tab: 7, table: "timesheet", key: "export_dir", label: "Pasta do export Excel:", kind: "text", value: "" })
+    p.push(Setting { tab: 7, table: "timesheet", key: "backup_dir", label: "Pasta do backup diário:", kind: "text", value: "" })
+    p
+}
+
+fn read_fields(mut d: Desk, cfg: toml.Value) {
+    for i in 0..d.form.len() {
+        let field = d.form[i]
+        let text = field.value.clone()
+        if cfg.get_table(field.table) is .Some(table) {
+            if field.kind == "check" {
+                if table.get_bool(field.key) is .Some(b) { text = if b { "true" } else { "false" } }
+            } else if field.kind == "int" || field.kind == "float" {
+                if table.get_int(field.key) is .Some(n) { text = "$n" }
+                else if table.get_float(field.key) is .Some(x) { text = std.json.encode(x) }
+            } else if field.kind != "secret" {
+                text = table.get_str(field.key) ?? text.clone()
+            }
+        }
+        d.inputs[i+16] = text
+    }
+    d.original = d.inputs.clone()
+}
+
+fn format_settings(d: Desk, source: str) -> str fails { DbError } {
+    let text = source.clone()
+    let keys = ["output.recordings_dir","whisper.model","whisper.language","whisper.hotwords"]
+    for i in 0..keys.len() {
+        if d.panel == .Setup || d.inputs[9+i] != d.original[9+i] {
+            text = toml.set_string_with(text,keys[i],d.inputs[9+i],.V1_0) catch { _ => fail .Query }
+        }
+    }
+    for i in 0..d.form.len() {
+        let f = d.form[i]
+        let key = "${f.table}.${f.key}"
+        let value = d.inputs[16+i]
+        if value == d.original[16+i] || f.kind == "secret" { continue }
+        if f.kind == "text" {
+            text = toml.set_string_with(text,key,value,.V1_0) catch { _ => fail .Query }
+        } else {
+            let raw = value.trim().replace(",",".")
+            if f.kind == "int" {
+                let n = std.num.parse_i64(raw) catch { _ => fail .Query }
+                if n.to_f64() < f.low || n.to_f64() > f.high { fail .Query }
+                raw = "$n"
+            } else if f.kind == "float" {
+                let x = std.num.parse_f64(raw) catch { _ => fail .Query }
+                if !(x >= f.low && x <= f.high) { fail .Query }
+                raw = std.json.encode(x)
+                if !raw.contains(".") && !raw.contains("e") { raw.push(".0") }
+            } else if raw != "true" && raw != "false" { fail .Query }
+            text = toml.set_value(text,key,raw) catch { _ => fail .Query }
+        }
+    }
+    text = toml.set_value(text,"timesheet.enabled",if d.hours { "true" } else { "false" }) catch { _ => fail .Query }
+    let _ = toml.parse(text) catch { _ => fail .Query }
+    text
+}
+
+fn settings_fields(d: Desk, mut v: ui.View<Event>, t: Ink) {
+    for i in 0..d.form.len() {
+        let field = d.form[i]
+        if field.tab != d.tab { continue }
+        if field.key == "enabled" && field.table == "diarization" { v.text("voices","Diarização (separar vozes)",t.h) }
+        if field.key == "overlay" { v.text("keys","Interface e atalhos",t.h) }
+        if field.key == "ollama_model" { v.text("ollama","Ollama",t.h) }
+        if field.key == "openai_model" { v.text("openai","OpenAI-compatível",t.h) }
+        if field.key == "cloud_base_url" { v.text("cloud","Nuvem",t.h) }
+        if field.kind == "check" {
+            let on = d.inputs[i+16] == "true"
+            let mark = if on { "☑" } else { "☐" }
+            v.button_styled("check-$i","$mark  ${field.label}",t.btn,.Edit(i+16,if on { "false" } else { "true" }))
+        } else if field.kind == "secret" {
+            v.text("secret-$i","Chave da API · preservada no perfil",t.muted)
+        } else {
+            v.row_ix(i+16,ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.text_box("label",field.label,.Fixed(214.0),.Hug,t.normal)
+                field_input(d,mut v,t,i+16,field.label)
+            }
+        }
+    }
+}
+
+test "setup writes a new profile and preserves custom settings and secrets" {
+    let d = fresh()
+    d.panel = .Setup
+    d.inputs[9] = "C:/Gravações"
+    d.inputs[10] = "large-v3-turbo"
+    d.inputs[11] = "pt"
+    let cfg = toml.parse("") catch { _ => return }
+    read_fields(mut d,cfg)
+    let first = format_settings(d,"") catch { _ => "" }
+    assert first.contains("large-v3-turbo")
+    d.panel = .Settings
+    let source = "$first\n[summary]\nopenai_api_key = 'preserve'\ncustom = 123\n"
+    for i in 0..d.form.len() {
+        if d.form[i].key == "cpu_threads" { d.inputs[i+16] = "6" }
+    }
+    let next = format_settings(d,source) catch { _ => "" }
+    assert next.contains("preserve") && next.contains("custom = 123") && next.contains("cpu_threads")
+    for i in 0..d.form.len() {
+        if d.form[i].key == "cpu_threads" { d.inputs[i+16] = "-1" }
+    }
+    assert (try format_settings(d,next)).is_err()
+}

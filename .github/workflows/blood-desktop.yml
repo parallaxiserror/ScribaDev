@@ -1,0 +1,58 @@
+name: Blood Desktop
+on:
+  workflow_dispatch:
+  push:
+    branches: [port/blood]
+    paths: ['blood/**', 'blood-cli/**', 'blood-desktop/**', 'native/**', 'tools/**', '.github/workflows/blood-desktop.yml']
+permissions:
+  contents: read
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - run: cmake -P tools/blood-sdk.cmake
+      - shell: pwsh
+        run: Get-Content build/blood-bin.txt | Add-Content -LiteralPath $env:GITHUB_PATH
+      - run: blood --version
+      - run: cmake -DSCRIBA_SPEECH_TESTS=ON -P tools/speech_model.cmake
+      - run: cmake -P tools/speech_archives.cmake
+      - if: runner.os == 'Windows'
+        run: cmake -S blood-desktop -B build/desk -G Ninja -DCMAKE_BUILD_TYPE=Release -DSCRIBA_DIARIZATION=ON -DSCRIBA_DIARIZATION_TEST=ON -DSCRIBA_WHISPER_TEST_DIR=build/speech
+      - if: runner.os == 'macOS'
+        run: cmake -S blood-desktop -B build/desk -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=14.2 -DSCRIBA_METAL=ON -DSCRIBA_DIARIZATION=ON -DSCRIBA_DIARIZATION_TEST=ON -DSCRIBA_WHISPER_TEST_DIR=build/speech
+      - run: cmake --build build/desk --config Release --parallel 4
+      - run: ctest --test-dir build/desk -C Release --output-on-failure -j 3
+      - shell: pwsh
+        run: |
+          $cli = if ($IsWindows) { "build/desk/scribadev.exe" } else { "build/desk/scribadev" }
+          ./tools/test-blood-ai.ps1 -Exe $cli
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./tools/package-blood.ps1
+      - if: runner.os == 'macOS'
+        run: bash tools/package-blood.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ScribaDev-Blood-${{ matrix.os }}
+          path: dist/*.zip
+          if-no-files-found: error
+      - if: runner.os == 'macOS'
+        run: bash tools/bench-blood-macos.sh
+      - if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Blood-macOS-arm64-benchmarks
+          path: build/mac-blood.csv
+          if-no-files-found: error

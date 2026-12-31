@@ -1,0 +1,37 @@
+namespace scriba_cli
+
+// Long-running CLI operations run outside the display loop. Never pass a shell
+// command or use the user's current directory to locate the executable.
+fn worker(input: std.sync.Channel<Vec<str>>, done: std.sync.Channel<Output>) needs { std.sys.Process } {
+    loop {
+        let args = input.recv() catch { _ => return }
+        let result = background(args)
+        if done.try_send(move result) is .Err(_) { return }
+    }
+}
+
+fn background(args: Vec<str>) -> Output needs { std.sys.Process } {
+    let error = Output { text: "Falha ao executar a operação.", code: 1 }
+    let exe = std.sys.Process.self_path() catch { _ => return error }
+    let cmd = std.sys.command(exe)
+    if args.len() == 3 && args[0] == "chat" {
+        cmd.args = ["chat",args[1].clone()]
+        let reply = send_request(cmd,args[2]) catch { _ => return Output { text: "Falha no chat. Confira o provedor e as credenciais.", code: 1 } }
+        return Output { text: reply }
+    }
+    if args.len() == 3 && args[0] == "--profile-ai" {
+        cmd.args = ["--profile-ai",args[1].clone()]
+        let reply = send_request(cmd,args[2]) catch { _ => return Output { text: "Verifique a configuração da IA e o formato da resposta.", code: 1 } }
+        return Output { text: reply }
+    }
+    cmd.args = args.clone()
+    let result = std.sys.run_bytes(cmd,131072) catch { _ => return error }
+    if result.status != (.Code { code: 0 }) || result.timed_out {
+        let reason = std.text.from_utf8_slice(result.stderr) catch { _ => "" }
+        let lines = reason.trim().lines()
+        if !lines.is_empty() { error.text = lines[lines.len()-1].clone() }
+        return error
+    }
+    let path = std.text.from_utf8_slice(result.stdout) catch { _ => return error }
+    Output { text: path.trim() }
+}

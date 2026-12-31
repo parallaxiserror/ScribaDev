@@ -1,0 +1,77 @@
+namespace scriba_cli
+
+struct Meeting {
+    title: str
+    folder: str
+    client: str
+    start: str
+    minutes: i64
+    people: i64
+}
+struct TaskRow { folder: str, detail: str, key: str }
+struct Dashboard {
+    total: i64 = 0
+    clients: i64 = 0
+    minutes: i64 = 0
+    rows: Vec<Meeting> = []
+    tasks: Vec<TaskRow> = []
+}
+
+fn dashboard(dir: str, term: str, limit: i64) -> Dashboard needs { Sql, std.Unsafe, std.sys.Fs } fails { DbError } {
+    let path = std.path.join(dir,"index.db")
+    if !exists(path) { return Dashboard {} }
+    let db = database(path,1)?
+    defer { let _ = Sql.close(db) }
+    if db_version(db)? != 3 { fail .Query }
+    let value = Dashboard {}
+    let counts = prepare(db,"SELECT COUNT(*),COUNT(DISTINCT NULLIF(client,'')),COALESCE(SUM(duration_s),0) FROM meetings WHERE status='done'")?
+    defer { let _ = Sql.finalize(counts) }
+    if !next(counts)? { fail .Query }
+    value.total = Sql.integer(counts,0)
+    value.clients = Sql.integer(counts,1)
+    value.minutes = Sql.integer(counts,2)/60
+    let .Some(q) = parse_search(["search","--",term.clone()]) else { fail .Query }
+    let query = query_for(q)
+    query.sql = query.sql.replace("SELECT m.*","SELECT m.title,m.client,m.started_at,m.duration_s,m.folder,(SELECT count(*) FROM participants p WHERE p.meeting_id=m.id)")
+    let rows = prepare(db,query.sql)?
+    defer { let _ = Sql.finalize(rows) }
+    let k: i32 = 1
+    for arg in query.args { bind(rows,k,arg)?
+        k += 1
+    }
+    if Sql.bind_int(rows,k,limit) != 0 { fail .Query }
+    while next(rows)? {
+        value.rows.push(Meeting { title: column(rows,0)?, client: column(rows,1)?, start: column(rows,2)?,
+            minutes: Sql.integer(rows,3)/60, folder: column(rows,4)?, people: Sql.integer(rows,5) })
+    }
+    let tasks = prepare(db,"SELECT m.folder,a.text,a.key FROM action_items a JOIN meetings m ON a.meeting_id=m.id WHERE a.state='open' ORDER BY m.started_at DESC,a.position LIMIT 1000")?
+    defer { let _ = Sql.finalize(tasks) }
+    while next(tasks)? {
+        value.tasks.push(TaskRow { folder: column(tasks,0)?, detail: column(tasks,1)?, key: column(tasks,2)? })
+    }
+    value
+}
+
+fn display_time(start: str) -> str {
+    if start.len() < 16 { return start.clone() }
+    for i in 0..16 { if start.byte(i) >= 128 { return start.clone() } }
+    "${start[8..10]}/${start[5..7]}/${start[0..4]} - ${start[11..16]}"
+}
+
+fn complete_task(row: TaskRow) needs { std.sys.Fs, std.sys.FsSys, std.sys.Env, std.sys.Clock, Sql, std.Unsafe } fails { DbError } {
+    let cfg = config(profile())?
+    let root = recordings(profile(),cfg)?
+    if !meeting_folders(root)?.contains(row.folder) { fail .Query }
+    let path = std.path.join(row.folder,".actions.json")
+    let before = if exists(path) { read_object(path)? } else { std.bytes.of_str("{}") }
+    let json = change_json(before,[quoted(row.key,"done")])?
+    let db = database(std.path.join(profile(),"index.db"),2)?
+    defer { let _ = Sql.close(db) }
+    exec(db,"BEGIN IMMEDIATE")?
+    execute_row(db,"UPDATE action_items SET state='done' WHERE key=? AND meeting_id=(SELECT id FROM meetings WHERE folder=?)",[row.key.clone(),row.folder.clone()])?
+    store_text(path,json)?
+    exec(db,"COMMIT") catch { _ => {
+        store_file(path,before)?
+        fail .Query
+    } }
+}

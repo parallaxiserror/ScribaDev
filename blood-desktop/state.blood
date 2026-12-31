@@ -1,0 +1,450 @@
+namespace scriba_cli
+
+@derive(Copy, Eq)
+enum Panel { Editor, Author, Home, Notes, Read, People, Hours, Add, Settings, Log, Setup, Services, Transcribe }
+
+enum Event {
+    NoteField(u64,str)
+    Preview(u64)
+    ReadTranscript(u64)
+    SaveTitle
+    LogOption(u64,str)
+    DraftAction(str)
+    DraftText(u64,str)
+    DraftRow(u64,bool)
+    AuthorBase
+    AuthorField(u64,str)
+    AuthorAction(str)
+    Go(Panel)
+    Tab(u64)
+    Order(i32)
+    Source
+    Rename(u64,str)
+    Confirm(u64)
+    Remove(u64)
+    Labels
+    Advanced(bool)
+    SetupStep(bool)
+    Install(bool)
+    Edit(u64,str)
+    Open(u64)
+    Complete(u64)
+    Theme(str)
+    Zoom(f64)
+    ToggleHours
+    Save
+    AddHours
+    Run(str)
+    Transcript
+    Record
+    Restart
+    Tick
+    Detect
+    Poll
+    Quit
+}
+
+struct Desk {
+    preview: Preview = Preview {}
+    log: LogBook = LogBook {}
+    panel: Panel = .Home
+    draft: Draft = Draft {}
+    author: Author = Author {}
+    board: Dashboard = Dashboard {}
+    setup: SetupInfo = SetupInfo {}
+    ordering: i32 = 0
+    reverse: bool = false
+    sources: bool = false
+    tab: u64 = 0
+    form: Vec<Setting> = []
+    original: Vec<str> = []
+    inputs: Vec<str> = []
+    message: str = ""
+    content: str = ""
+    folder: str = ""
+    transcript: bool = false
+    theme: str = "claude"
+    zoom: f64 = 1.0
+    session: Option<Session> = .None
+    chat_pending: bool = false
+    roster: Roster = Roster {}
+    reply: str = ""
+    busy: bool = false
+    todo: Vec<str> = []
+    monitor: Monitor = Monitor {}
+    options: Detection = Detection {}
+    automatic: bool = false
+    timer: i64 = 0
+    hours: bool = false
+}
+
+fn fresh() -> Desk {
+    let form = settings_form()
+    let size = form.len()+17
+    Desk { form, original: Vec.filled<str>(size,""), inputs: Vec.filled<str>(size,"") }
+}
+
+fn refresh(mut d: Desk) needs { std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Clock, std.Unsafe, Sql, Platform } fails { DbError } {
+    let dir = profile()
+    if d.panel == .Home || d.panel == .Notes {
+        let home = d.panel == .Home
+        d.board = dashboard(dir,if home { "" } else { d.inputs[0].clone() },if home { 5 } else { 250 })?
+        if !home { select_note(mut d,0) }
+    } else if d.panel == .Read {
+        let args: Vec<str> = ["show",d.folder.clone()]
+        if d.transcript { args.push("--transcript") }
+        let .Some(out) = show_record(args) else { fail .Query }
+        d.content = out.text
+    } else if d.panel == .Hours {
+        let args: Vec<str> = ["timesheet","list"]
+        if !d.inputs[7].is_empty() { args.push("--month")
+            args.push(d.inputs[7].clone())
+        }
+        let .Some(out) = timesheet(args) else { fail .Query }
+        d.content = out.text
+    } else if d.panel == .Log {
+        let file = std.path.join(dir,"scribadev.log")
+        d.log.rows = load_log(file)?
+    }
+}
+
+fn initial(panel: Panel) -> Desk needs { std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Clock, std.Unsafe, Sql, Platform } fails { DbError } {
+    let d = fresh()
+    d.panel = panel
+    let dir = profile()
+    if !std.path.is_abs_in(flavor(),dir) { fail .Query }
+    let cfg = config(dir)?
+    let state = state_data()?
+    d.author = previous_author(state)
+    let c = std.json.Cursor.new(state)
+    d.theme = c.str_or("ui_theme","claude") catch { _ => "claude" }
+    d.zoom = std.num.clamp(c.f64_or("ui_zoom",1.0) catch { _ => 1.0 },0.5,3.0)
+    d.inputs[9] = recordings(dir,cfg)?
+    d.inputs[10] = "large-v3-turbo"
+    d.inputs[11] = "pt"
+    if cfg.get_table("whisper") is .Some(table) {
+        d.inputs[10] = table.get_str("model") ?? "large-v3-turbo"
+        d.inputs[11] = table.get_str("language") ?? "pt"
+        d.inputs[12] = table.get_str("hotwords") ?? ""
+    }
+    if cfg.get_table("timesheet") is .Some(table) { d.hours = table.get_bool("enabled") ?? false }
+    d.options = detection(cfg)
+    read_fields(mut d,cfg)
+    let now = local_now()?
+    d.inputs[1] = now[0..10].clone()
+    d.inputs[7] = now[0..7].clone()
+    if panel == .Home && !exists(std.path.join(dir,"config.toml")) && !(c.bool_or("setup_wizard_done",false) catch { _ => false }) {
+        d.panel = .Setup
+    }
+    refresh(mut d)?
+    d
+}
+
+fn save_settings(d: Desk) needs { std.sys.Env, std.sys.Fs } fails { DbError } {
+    let dir = profile()
+    let file = std.path.join(dir,"config.toml")
+    let text = if exists(file) { std.sys.Fs.read_text(file) catch { _ => fail .Query } } else { "" }
+    text = format_settings(d,text)?
+    let props: Vec<Property> = [quoted("ui_theme",d.theme), Property { key: "ui_zoom", raw: std.json.encode(d.zoom) }]
+    if d.panel == .Setup { props.push(Property { key: "setup_wizard_done", raw: "true" }) }
+    std.sys.Fs.make_dir_all(dir) catch { _ => fail .Query }
+    if d.panel == .Author {
+        let prompt = std.path.join(dir,"prompt.md")
+        props.push(Property { key: "profile", raw: author_json(d.author)? })
+        props.push(Property { key: "wizard_done", raw: "true" })
+        save_previous(prompt)?
+        store_text(prompt,d.author.prompt)?
+    }
+    save_previous(file)?
+    store_text(file,text)?
+    save_state(props)?
+}
+
+fn handle(mut d: Desk, move e: Event) needs { Voices, Power, Tiny, Library, std.sys.Process, Audio, Decoder, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Clock, std.Unsafe, Sql, Platform } fails { DbError } {
+    d.message = ""
+    match move e {
+        .Preview(i) => {
+            select_note(mut d,i)
+            return
+        }
+        .NoteField(i,text) => {
+            if i == 0 { d.preview.title = move text }
+            else if i == 1 { d.preview.client = move text }
+            else { d.preview.search = move text }
+            return
+        }
+        .SaveTitle => {
+            if d.busy { return }
+            save_title(d)?
+            d.message = "Dados da reunião salvos."
+        }
+        .ReadTranscript(i) => {
+            if i >= d.board.rows.len() || d.chat_pending { return }
+            d.folder = d.board.rows[i].folder.clone()
+            d.transcript = true
+            d.reply = ""
+            d.inputs[15] = ""
+            d.inputs[d.form.len()+16] = ""
+            d.panel = .Read
+        }
+        .LogOption(i,text) => {
+            if i == 0 { d.log.minimum = (d.log.minimum+1)%3 }
+            if i == 1 { d.log.auto = !d.log.auto }
+            if i == 2 { d.log.date = move text }
+            else if i == 3 { d.log.time = move text }
+            return
+        }
+        .DraftRow(i,add) => edit_line(mut d.draft,i,add)
+        .DraftText(i,text) => {
+            if i < d.draft.lines.len() {
+                d.draft.lines[i] = move text
+                d.draft.discard = false
+            }
+        }
+        .DraftAction(action) => {
+            if action == "prev" {
+                if d.draft.page > 0 { d.draft.page -= 1 }
+            } else if action == "next" {
+                if (d.draft.page+1)*50 < d.draft.lines.len() { d.draft.page += 1 }
+            } else if action == "save" || action == "cancel" {
+                if d.panel != .Editor { return }
+                let meeting = d.draft.meeting
+                if action == "cancel" {
+                    if !d.draft.discard && draft_text(d.draft) != d.draft.initial {
+                        d.draft.discard = true
+                        d.message = "Há alterações não salvas."
+                        return
+                    }
+                } else {
+                    if meeting && exists(std.path.join(d.folder,".lock")) { d.message = "Reunião em processamento."
+                        return
+                    }
+                    let key = if meeting { std.path.join(d.folder,"meta.json") } else { std.path.join(profile(),"config.toml") }
+                    std.sys.Fs.make_dir_all(profile()) catch { _ => fail .Query }
+                    let .Some(lock) = std.sys.Fs.try_lock_path(key) catch { _ => fail .Query } else { fail .Query }
+                    defer { lock.release() }
+                    save_draft(d.draft) catch { _ => {
+                        d.message = "Falha ao salvar. Verifique se o arquivo foi alterado por outro processo."
+                        return
+                    } }
+                    d.message = "Arquivo salvo."
+                    if meeting { let _ = publish_note(d.folder) catch { _ => {
+                        d.message = "Nota salva, mas a exportação ou indexação falhou."
+                        ""
+                    } } }
+                }
+                d.draft = Draft {}
+                d.panel = if meeting { .Read } else { .Settings }
+            } else {
+                if d.busy { d.message = "Aguarde a conclusão da tarefa."
+                    return
+                }
+                let meeting = action == "note"
+                let path = if meeting { std.path.join(d.folder,"notas.md") } else { std.path.join(profile(),if action == "context" { "context.md" } else { "prompt.md" }) }
+                d.draft = read_draft(path,meeting)?
+                d.panel = .Editor
+            }
+        }
+        .AuthorBase => {
+            if d.busy { return }
+            d.author.base = (d.author.base+1)%5
+            d.author.prompt = ""
+            d.author.words = ""
+        }
+        .AuthorField(i,text) => {
+            if d.busy || i >= 5 { return }
+            d.author.fields[i] = move text
+            d.author.prompt = ""
+            d.author.words = ""
+        }
+        .AuthorAction(op) => {
+            if d.busy { return }
+            if op == "template" { prepare_template(mut d.author) }
+            else if op == "hours" { d.author.hours = !d.author.hours }
+            else if op == "apply" {
+                if d.author.prompt.is_empty() { d.message = "Gere a prévia antes de aplicar."
+                    return
+                }
+                if !d.author.words.is_empty() { d.inputs[12] = d.author.words.clone() }
+                if d.author.hours { d.hours = true }
+                save_settings(d)?
+                d.original = d.inputs.clone()
+                d.panel = .Home
+                d.message = "O perfil será usado na próxima ata."
+            } else {
+                d.author.pending = op.clone()
+                d.todo = ["--profile-ai",op.clone(),profile_request(d.author,op == "jargon")]
+            }
+        }
+        .Go(panel) => {
+            if panel == .People {
+                d.roster = roster(d.folder) catch { _ => {
+                    d.message = "Nenhuma voz disponível. Ative a diarização e transcreva novamente."
+                    return
+                } }
+            }
+            d.panel = panel
+        }
+        .Rename(i,text) => {
+            if i < d.roster.rows.len() { d.roster.rows[i].current = move text }
+            return
+        }
+        .Confirm(i) => {
+            if i < d.roster.rows.len() { d.roster.rows[i].confirmed = !d.roster.rows[i].confirmed }
+        }
+        .Remove(i) => {
+            if i < d.roster.rows.len() { d.roster.rows[i].removed = !d.roster.rows[i].removed }
+        }
+        .Labels => {
+            apply_labels(d.folder,d.roster) catch { _ => {
+                d.message = "Confira os nomes e reabra a reunião se os arquivos mudaram."
+                return
+            } }
+            d.panel = .Read
+            let _ = publish_note(d.folder)?
+            d.message = "Participantes atualizados."
+        }
+        .Order(column) => {
+            d.reverse = d.ordering == column && !d.reverse
+            d.ordering = column
+        }
+        .Source => d.sources = !d.sources
+        .Tab(i) => d.tab = i
+        .Advanced(value) => d.setup.advanced = value
+        .Install(voices) => install_selection(mut d,voices)
+        .SetupStep(next) => {
+            if !next {
+                if d.setup.stage == 3 && !d.setup.advanced { d.setup.stage = 1 }
+                else if d.setup.stage > 0 { d.setup.stage -= 1 }
+            } else if d.setup.stage == 1 && !d.setup.advanced {
+                d.inputs[10] = d.setup.model.clone()
+                if d.setup.skip { install_selection(mut d,false) } else { d.setup.stage = 3 }
+            } else if d.setup.stage < 3 { d.setup.stage += 1 }
+        }
+        .Theme(slug) => d.theme = move slug
+        .Zoom(change) => d.zoom = std.num.clamp(d.zoom+change,0.5,3.0)
+        .ToggleHours => d.hours = !d.hours
+        .Save => {
+            save_settings(d) catch { _ => {
+                d.message = "Verifique os valores informados e as permissões do perfil."
+                return
+            } }
+            d.original = d.inputs.clone()
+            d.options = detection(config(profile())?)
+            d.panel = .Home
+            d.message = "Configurações salvas."
+        }
+        .Edit(i,text) => {
+            d.inputs[i] = move text
+            if i != 0 { return }
+        }
+        .Open(i) => {
+            if i >= d.board.rows.len() { return }
+            if d.chat_pending { return }
+            d.reply = ""
+            d.inputs[15] = ""
+            d.inputs[d.form.len()+16] = ""
+            d.folder = d.board.rows[i].folder.clone()
+            d.transcript = false
+            d.panel = .Read
+        }
+        .Transcript => d.transcript = !d.transcript
+        .Complete(i) => {
+            if i >= d.board.tasks.len() { return }
+            complete_task(d.board.tasks[i])?
+        }
+        .Run(op) => {
+            if op == "split" {
+                if !d.busy { d.todo = ["split",d.folder.clone(),d.inputs[d.form.len()+16].trim()] }
+                return
+            }
+            if op == "chat" || op == "summarize" || op == "export-note" {
+                if d.busy { return }
+                d.todo = [op.clone(),d.folder.clone()]
+                if op == "chat" {
+                    if d.inputs[15].trim().is_empty() { d.todo = []
+                        return
+                    }
+                    d.chat_pending = true
+                    d.todo.push(d.inputs[15].clone())
+                }
+                return
+            }
+            if op == "install" || op == "process" || op == "transcribe" || op == "doctor" || op == "opus" || op == "flac" {
+                if d.busy { d.message = "Já existe uma tarefa em andamento."
+                    return
+                }
+                if op == "opus" || op == "flac" { d.todo = ["archive",d.inputs[14].trim(),op.clone()] }
+                else if op == "doctor" { d.todo = ["doctor","--ui"] }
+                else if op == "install" { d.todo = ["components","--model",d.inputs[10].trim()] }
+                else { d.todo = [op.clone(),d.inputs[14].trim(),"--model",d.inputs[10].trim(),"--language",d.inputs[11].trim()] }
+                return
+            }
+            let args: Vec<str> = ["timesheet",op.clone()]
+            if op == "export" { args.push("--month")
+                args.push(d.inputs[7].clone())
+            }
+            if op == "import" { args.push(d.inputs[13].clone()) }
+            if op == "reindex" { args = ["reindex"] }
+            let .Some(out) = dispatch(args) else { fail .Query }
+            d.message = out.text.trim()
+        }
+        .AddHours => {
+            let args: Vec<str> = ["timesheet","add"]
+            let fields = ["--date","--start","--end","--client","--project","--desc"]
+            for i in 0..fields.len() {
+                args.push(fields[i].clone())
+                args.push(d.inputs[1+i].clone())
+            }
+            let .Some(result) = timesheet(args) else { fail .Query }
+            if result.code == 0 { d.panel = .Hours }
+            d.message = result.text.trim()
+        }
+        .Restart => {
+            let .Some(active) = d.session.take() else { return }
+            let folder = finish_session(move active)?
+            d.inputs[14] = folder
+            d.timer = 0
+            let next = start_session()?
+            d.session = .Some(move next)
+            d.message = "Gravação anterior salva. Nova gravação iniciada."
+            return
+        }
+        .Record => {
+            d.automatic = false
+            if d.session.take() is .Some(active) {
+                let folder = finish_session(move active) catch { _ => {
+                    d.message = "Gravação interrompida. Verifique o áudio parcial."
+                    return
+                } }
+                d.inputs[14] = folder
+                d.panel = .Transcribe
+                d.message = "Gravação salva."
+            } else {
+                let session = start_session() catch { _ => {
+                    d.message = "Não foi possível iniciar a gravação. Verifique as permissões de áudio e os dispositivos."
+                    return
+                } }
+                d.session = .Some(move session)
+                d.timer = 0
+            }
+            return
+        }
+        .Tick => {
+            if d.session is .Some(recording) {
+                d.timer = elapsed(recording.start).to_i64()
+                if !active_session(recording) {
+                    if d.session.take() is .Some(active) {
+                        let _ = finish_session(move active) catch { _ => "" }
+                        d.message = "Captura interrompida. Verifique a gravação parcial."
+                    }
+                }
+            }
+            return
+        }
+        .Detect => return
+        .Poll => return
+        .Quit => return
+    }
+    refresh(mut d)?
+}

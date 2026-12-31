@@ -1,0 +1,160 @@
+namespace scriba_cli
+
+struct Detection {
+    apps: Vec<str> = ["teams","zoom"]
+    browsers: Vec<str> = ["chrome","msedge","firefox","brave","opera","vivaldi"]
+    titles: Vec<str> = ["Meet","Microsoft Teams","Zoom","Webex"]
+    grace: f64 = 8.0
+    gap: f64 = 3.0
+    maximum: f64 = 14400.0
+    interval: i64 = 2000
+    auto: bool = false
+}
+
+struct Call { name: str = "", process: str = "", title: str = "", web: bool = false }
+struct Monitor { current: Call = Call {}, pending: Call = Call {}, missing: f64 = -1.0, since: f64 = 0.0 }
+
+fn detect_list(text: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    for s in text.split(",") {
+        let word = s.trim()
+        if !word.is_empty() { out.push(word) }
+    }
+    out
+}
+
+fn delay_value(cfg: toml.Value, name: str, fallback: f64, low: f64, high: f64) -> f64 {
+    let f = cfg.get_float(name) ?? (cfg.get_int(name) ?? fallback.to_i64()).to_f64()
+    std.num.clamp(f,low,high)
+}
+
+fn detection(cfg: toml.Value) -> Detection {
+    let d = Detection {}
+    let .Some(c) = cfg.get_table("detection") else { return d }
+    if c.get_str("apps") is .Some(v) { d.apps = detect_list(v) }
+    if c.get_str("registry_key") is .Some(v) && !v.trim().is_empty() { d.apps.push(v.trim()) }
+    if d.apps.is_empty() { d.apps.push("teams") }
+    if c.get_str("browsers") is .Some(v) { d.browsers = detect_list(v) }
+    if c.get_str("browser_titles") is .Some(v) { d.titles = detect_list(v) }
+    d.grace = delay_value(c,"grace_seconds",8.0,0.0,120.0)
+    d.gap = delay_value(c,"split_gap_seconds",3.0,0.0,60.0)
+    d.maximum = 3600.0*delay_value(c,"max_call_hours",4.0,0.5,24.0)
+    d.interval = (1000.0*delay_value(c,"poll_seconds",2.0,0.5,60.0)).to_i64()
+    d.auto = c.get_bool("auto_record") ?? false
+    d
+}
+
+fn browser_match(process: str, request: str) -> bool {
+    let name = std.text.lower(request)
+    if name.ends_with(".exe") { name = name[0..name.len()-4].clone() }
+    if flavor() == .Windows { return process == "$name.exe" }
+    let names = ["chrome","msedge","firefox","brave","opera","vivaldi","safari"]
+    let ids = ["com.google.chrome","com.microsoft.edgemac","org.mozilla.firefox","com.brave.browser","com.operasoftware","com.vivaldi","com.apple.safari"]
+    for i in 0..names.len() { if names[i] == name { name = ids[i].clone() } }
+    process == name || process.starts_with("$name.")
+}
+
+fn friendly(app: str) -> str {
+    for name in ["Teams","Zoom","Meet","Webex","Slack","Discord"] {
+        if std.text.lower(app).contains(std.text.lower(name)) { return name.clone() }
+    }
+    app.clone()
+}
+
+fn title_match(title: str, term: str) -> bool {
+    let value = std.text.lower(title)
+    let search = std.text.lower(term)
+    if search.is_empty() { return false }
+    let i: u64 = 0
+    while i < value.len() {
+        let .Some(at) = std.text.find_sub_in(value,i,value.len(),search) else { break }
+        i = at+search.len()
+        if (at == 0 || !word_byte(value.byte(at-1))) && (i == value.len() || !word_byte(value.byte(i))) { return true }
+    }
+    false
+}
+
+fn word_byte(c: u8) -> bool {
+    c >= 128 || c == 95 || (c >= 97 && c <= 122) || (c >= 48 && c <= 57)
+}
+
+fn current_call(o: Detection, state: Monitor, users: Vec<Endpoint>) -> Call needs { Titles, Library, Power } {
+    for item in users {
+        let process = std.text.lower(item.name)
+        for app in o.apps {
+            if process.contains(std.text.lower(app)) { return Call { name: friendly(app), process } }
+        }
+    }
+    for item in users {
+        let process = std.text.lower(item.name)
+        for browser in o.browsers {
+            if !browser_match(process,browser) { continue }
+            if state.current.web && state.current.process == process && state.missing < 0.0 { return state.current.clone() }
+            if o.titles.is_empty() { return Call { name: friendly(browser), process, web: true } }
+            for title in window_titles(item) {
+                for pattern in o.titles {
+                    if title_match(title,pattern) { return Call { name: friendly(pattern), process, title: title.clone(), web: true } }
+                }
+            }
+        }
+    }
+    Call {}
+}
+
+fn advance(mut state: Monitor, o: Detection, move next: Call, closed: bool, now: f64) {
+    let action = scriba.decide(state.current.name.is_empty(),state.missing >= 0.0,!next.name.is_empty(),
+        state.current.process != next.process,false,closed,false,false,false,
+        !next.title.is_empty() && state.current.title == next.title,true,now,state.missing+o.grace,
+        state.since,o.maximum,o.gap,now-state.missing)
+    if action != .Begin { state.pending = Call {} }
+    if action == .Begin {
+        if state.pending.process != next.process || state.pending.name != next.name {
+            state.pending = move next
+            return
+        }
+        state.since = now
+        state.pending = Call {}
+        state.current = move next
+    } else if action == .Grace && o.grace > 0.0 { state.missing = now }
+    else if action == .Grace || action == .Expire || action == .Timeout || action == .SplitOther || action == .SplitGap || action == .SplitSwitch {
+        state.current = Call {}
+        state.pending = move next
+        state.missing = -1.0
+    } else if action != .Wait {
+        state.current = move next
+        state.missing = -1.0
+    }
+}
+
+fn poll_call(mut state: Monitor, options: Detection) needs { Audio, Library, Platform, Titles, Power, std.sys.Clock } fails { DbError } {
+    let a = driver()?
+    defer { let _ = Library.unload(a.lib) }
+    let read = Platform.symbol(a.lib,c"scriba_audio_sessions")
+    if read == 0 { fail .Query }
+    let list = Audio.sessions(read)
+    defer { Audio.release(a.release,list) }
+    let users = endpoints(a,list)?
+    let closed = true
+    for user in users {
+        if std.text.lower(user.name) == state.current.process { closed = false }
+    }
+    let next = current_call(options,state,users)
+    advance(mut state,options,move next,closed,std.sys.Clock.now().to_f64()/1000000000.0)
+}
+
+test "call debounce, microphone release, grace and browser title boundaries" {
+    let m = Monitor {}
+    let o = Detection {}
+    let call = Call { name: "Teams", process: "ms-teams.exe" }
+    advance(mut m,o,call.clone(),false,0.0)
+    assert m.current.name.is_empty()
+    advance(mut m,o,call.clone(),false,2.0)
+    assert m.current.name == "Teams"
+    advance(mut m,o,Call {},true,4.0)
+    assert m.current.name == "Teams"
+    advance(mut m,o,Call {},true,13.0)
+    assert m.current.name.is_empty()
+    assert title_match("Meet - planejamento","meet")
+    assert !title_match("Meetings","Meet")
+    assert !browser_match("msedgewebview2.exe","msedge")
+}

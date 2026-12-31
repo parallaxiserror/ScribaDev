@@ -9,7 +9,6 @@ pub enum Action {
     ReadWindow, ReadTitle
 }
 
-@export("scriba_decide")
 pub fn decide(idle: bool, grace: bool, active: bool, different: bool,
     changed: bool, closed: bool, held: bool, window: bool, title: bool,
     same: bool, observed: bool, now: f64, deadline: f64, since: f64,

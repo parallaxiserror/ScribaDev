@@ -1,0 +1,166 @@
+namespace scriba_cli
+
+struct Asset { name: str, size: u64, digest: str, packed: u64 = 0, packed_digest: str = "" }
+
+fn tiny_assets() -> Vec<Asset> {
+    let binary = if flavor() == .Windows {
+        Asset { name: "tinyasr.dll", size: 1186816, digest: "26029e0d8dff70ded9cab27db2644fe014864a4f2126ee897042ee9a3cfedb49" }
+    } else {
+        Asset { name: "libtinyasr.dylib", size: 2640448, digest: "ea2bc02e23ba8e45e2ecfba9efbeb218ff8a9daa3af402d3bfe888b95114e6b9" }
+    }
+    [binary,Asset { name: "en-es-it-pt.tzf", size: 36923569, digest: "93d31b5893148bc52012611ad0075fd84d1b51eee5b32bac8fca39fa1c8afdf3",
+        packed: 32125012, packed_digest: "6f8570d1475c8a39aa26243d131e65a8cbd8a34dc1d5f1f2224f2a38fd1a3e7f" },
+    Asset { name: "silero_vad.onnx", size: 2204103, digest: "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31",
+        packed: 1949708, packed_digest: "667188597df2616dc547c4a1ee216f613bcb6ae51685f5483210ff4f2613d68b" },
+    Asset { name: "tinylid.bin", size: 4443098, digest: "fd4535843d26625a3267b5ca269e145007c62188da718672930bb409653e64bc",
+        packed: 3853472, packed_digest: "162b852b2eace89e49607a28b83219b03f4960518ee08258a25b794172915f23" },
+    Asset { name: "LICENSE", size: 11358, digest: "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30" },
+    Asset { name: "silero.LICENSE", size: 1095, digest: "9cb98d261a9f2dfd347ee43b314343c68fe063ecc7f31514e24b248b1be727c6" }]
+}
+
+fn tiny_folder() -> str needs { std.sys.Env } {
+    std.path.join(profile(),"plugins/tinyasr/api10-r1")
+}
+
+fn valid_asset(data: [u8], size: u64, digest: str) -> bool {
+    data.len == size && std.enc.hex_32(std.crypto.sha256(data)) == digest
+}
+
+fn local_asset(path: str, size: u64) -> Vec<u8> needs { std.sys.Fs } fails { DbError } {
+    let st = std.sys.Fs.lstat(path) catch { _ => fail .Query }
+    if st.kind != .File || st.len != size { fail .Query }
+    let fd = std.sys.Fs.open(path,.Read) catch { _ => fail .Query }
+    defer { std.sys.Fs.close(move fd) catch { _ => () } }
+    std.sys.Fs.read_exact_at(fd,0,size) catch { _ => fail .Query }
+}
+
+struct Verified { voice: Vec<u8> = [], vad: Vec<u8> = [], lid: Vec<u8> = [] }
+
+fn checked_package(dir: str) -> Verified needs { std.sys.Fs } fails { DbError } {
+    let root = std.sys.Fs.lstat(dir) catch { _ => fail .Query }
+    if root.kind != .Dir { fail .Query }
+    let files = tiny_assets()
+    let stamps = Vec.new<std.sys.Stat>()
+    for file in files {
+        let st = std.sys.Fs.lstat(std.path.join(dir,file.name)) catch { _ => fail .Query }
+        if st.kind != .File || st.len != file.size { fail .Query }
+        stamps.push(st)
+    }
+    let result = Verified {}
+    for n in 0..files.len() {
+        let i = files.len()-n-1
+        let asset = files[i]
+        let bytes = local_asset(std.path.join(dir,asset.name),asset.size)?
+        if !valid_asset(bytes,asset.size,asset.digest) { fail .Query }
+        if i == 1 { result.voice = move bytes }
+        else if i == 2 { result.vad = move bytes }
+        else if i == 3 { result.lid = move bytes }
+    }
+    for i in 0..files.len() {
+        let st = std.sys.Fs.lstat(std.path.join(dir,files[i].name)) catch { _ => fail .Query }
+        if st != stamps[i] { fail .Query }
+    }
+    result
+}
+
+fn tiny_fetch(file: Asset, local: str) -> Vec<u8> needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { DbError } {
+    let size = if file.packed > 0 { file.packed } else { file.size }
+    let name = if file.packed > 0 { "${file.name}.qz" } else { file.name.clone() }
+    let data = Vec.new<u8>()
+    if !local.is_empty() {
+        data = local_asset(std.path.join(local,name),size)?
+    } else {
+        let url = "https://github.com/parallaxiserror/ScribaDev/releases/download/tinyasr-api10-r1/$name"
+        let curl = if flavor() == .Windows { std.path.join(std.sys.Env.var_non_empty("SystemRoot") ?? "C:/Windows","System32/curl.exe") } else { "/usr/bin/curl" }
+        if !std.path.is_abs_in(flavor(),curl) { fail .Query }
+        let cmd = std.sys.command(curl)
+        cmd.args = ["--disable","--fail","--silent","--location","--proto","=https","--proto-redir","=https",
+            "--connect-timeout","20","--max-time","300","--max-filesize","$size",url]
+        cmd.timeout_ns = 310000000000
+        let result = std.sys.run_bytes(cmd,size+1) catch { _ => fail .Query }
+        if result.status != (.Code { code: 0 }) || result.truncated || result.timed_out { fail .Query }
+        data = result.stdout
+    }
+    if file.packed > 0 {
+        if !valid_asset(data,file.packed,file.packed_digest) { fail .Query }
+        // The pinned Qt qCompress payload has a 4-byte length and a zlib
+        // wrapper. Both the wrapper and decompressed content are authenticated.
+        if data.len() < 11 { fail .Query }
+        data = std.compress.deflate.inflate(data[6..data.len()-4],std.compress.deflate.Options { max_out: file.size, size_hint: file.size }) catch { _ => fail .Query }
+    }
+    if !valid_asset(data,file.size,file.digest) { fail .Query }
+    data
+}
+
+fn install_tiny(local: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { DbError } {
+    let target = tiny_folder()
+    if !std.path.is_abs_in(flavor(),target) { fail .Query }
+    let path = std.path.join(target,"en-es-it-pt.tzf")
+    if (try checked_package(target)).is_ok() { return path }
+    let parent = std.path.parent(target) catch { _ => fail .Query }
+    std.sys.Fs.make_dir_all(parent) catch { _ => fail .Query }
+    let stage = std.path.join(parent,"install-${std.sys.Clock.now()}")
+    std.sys.Fs.create_dir(stage) catch { _ => fail .Query }
+    let activated = false
+    defer { if !activated { std.sys.Fs.remove_tree(stage) catch { _ => () } } }
+    for file in tiny_assets() {
+        let bytes = tiny_fetch(file,local)?
+        store_file(std.path.join(stage,file.name),bytes)?
+    }
+    let _ = checked_package(stage)?
+    let old = "$stage-previous"
+    let replacing = exists(target)
+    if replacing {
+        let st = std.sys.Fs.lstat(target) catch { _ => fail .Query }
+        if st.kind != .Dir || exists(old) { fail .Query }
+        std.sys.Fs.rename(target,old) catch { _ => fail .Query }
+    }
+    std.sys.Fs.rename(stage,target) catch { _ => {
+        if replacing { std.sys.Fs.rename(old,target) catch { _ => () } }
+        fail .Query
+    } }
+    activated = true
+    path
+}
+
+fn components(args: Vec<str>) -> Output needs { Platform, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    let model = ""
+    let local = ""
+    let check = false
+    let invalid = Output { code: 2, text: "uso: scribadev components --model MODELO [--check | --from PASTA]\n" }
+    let i: u64 = 1
+    while i < args.len() {
+        let arg = args[i]
+        if arg == "--voices" || arg == "--cuda" { i += 1
+            continue
+        }
+        if arg == "--check" { check = true }
+        else if arg == "--from" && i+1 < args.len() { i += 1
+            local = args[i].clone()
+            if !valid_dir(local) { return invalid }
+        } else if arg == "--model" && i+1 < args.len() { i += 1
+            model = args[i].clone()
+        } else if arg.starts_with("--model=") { model = arg[8..arg.len()].clone() }
+        else { return invalid }
+        i += 1
+    }
+    if model.is_empty() || (check && !local.is_empty()) { return invalid }
+    if check {
+        let path = if model == "tinyasr" {
+            let dir = tiny_folder()
+            if (try checked_package(dir)).is_ok() { std.path.join(dir,"en-es-it-pt.tzf") } else { "" }
+        } else {
+            let found = model_file(model,false)
+            if !found.is_empty() && verify_weights(found,model_digest(model)) { found } else { "" }
+        }
+        if path.is_empty() { return Output { code: 1, text: "Modelo ausente: $model\n" } }
+        return Output { text: "$path\n" }
+    }
+    if model != "tinyasr" {
+        if model_digest(model).is_empty() { return invalid }
+        let path = install_whisper(model,local) catch { _ => return Output { code: 1, text: "Falha ao obter ou verificar o modelo $model. Arquivos existentes foram preservados.\n" } }
+        return Output { text: "$path\n" }
+    }
+    let path = install_tiny(local) catch { _ => return Output { code: 1, text: "Falha ao obter, verificar ou instalar o TinyASR.\n" } }
+    Output { text: "$path\n" }
+}

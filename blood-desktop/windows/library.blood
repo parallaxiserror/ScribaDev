@@ -1,0 +1,22 @@
+namespace scriba_cli
+
+extern service Library {
+    fn pin(@ptr path: [u16], access: u32, share: u32, attrs: u64, create: u32, flags: u32, tmpl: u64) -> u64 = "CreateFileW"
+    fn unpin(h: u64) -> i32 = "CloseHandle"
+    fn unload(h: u64) -> i32 = "FreeLibrary"
+}
+
+fn open_verified(dir: str) -> (u64,Verified) needs { Library, Platform, std.sys.Fs } fails { SpeechError } {
+    if !std.path.is_abs_in(.Windows,dir) { fail .Model }
+    let file = std.path.join(dir,"tinyasr.dll")
+    let wide = Vec.new<u16>()
+    std.utf16.utf8_to_utf16_into(file,mut wide)
+    wide.push(0)
+    let pin = Library.pin(wide,0x80000000,1,0,3,0x00200000,0)
+    if pin == std.u64.MAX || pin == 0 { fail .Model }
+    defer { let _ = Library.unpin(pin) }
+    let package = checked_package(dir) catch { _ => fail .Model }
+    let lib = Platform.load(wide,0,0x900)
+    if lib == 0 { fail .Engine }
+    (lib,move package)
+}

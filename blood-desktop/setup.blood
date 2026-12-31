@@ -1,0 +1,170 @@
+namespace scriba_cli
+
+struct SetupInfo {
+    stage: u64 = 0
+    advanced: bool = false
+    model: str = "large-v3-turbo"
+    detail: str = ""
+    device: str = "auto"
+    voices: bool = false
+    skip: bool = false
+}
+
+fn probe_setup(mut d: Desk) needs { Platform, Decoder, Library, Capacity, std.sys.Fs, std.sys.Env } {
+    let engine = backend() catch { _ => {
+        d.setup.detail = "Não foi possível abrir o motor local."
+        return
+    } }
+    defer { let _ = Library.unload(engine.lib) }
+    let memory = (ram_gb()*10.0).round()/10.0
+    let cuda = engine.available == "cuda"
+    let metal = engine.available == "metal"
+    let query = Platform.symbol(engine.lib,c"scriba_vram_mb")
+    let vram = if query == 0 { 0 } else { Decoder.cores(query) }
+    let choice = scriba.recommend(engine.cores,memory,cuda,vram,metal,cuda,metal)
+    let cfg = config(profile()) catch { _ => return }
+    d.setup.device = if choice >= 3 { "auto" } else { "cpu" }
+    d.setup.model = ["tiny","small","medium","large-v3-turbo","large-v3-turbo"][choice.to_u64()].clone()
+    if cfg.get_table("whisper") is .Some(whisper) {
+        if whisper.get_str("model") is .Some(old) && !old.trim().is_empty() { d.setup.model = old.clone() }
+        if whisper.get_str("device") is .Some(dev) { d.setup.device = dev.clone() }
+    }
+    d.inputs[10] = d.setup.model.clone()
+    d.setup.detail = "${engine.cores} núcleos · ${memory.round().to_i64()} GB RAM · ${engine.available}"
+    d.setup.skip = memory > 0.0 && memory < 16.0
+    d.setup.voices = (try voice_models()).is_ok()
+}
+
+fn sorted_models(order: i32, reverse: bool) -> Vec<Choice> {
+    let rows = catalog()
+    if order != 0 {
+        rows.sort_by(|a,b| {
+            if order == 3 {
+                if a.wer < 0 { return .Greater }
+                if b.wer < 0 { return .Less }
+            }
+            let first = if order == 1 { a.title < b.title } else if order == 2 { a.mib < b.mib } else { a.wer < b.wer }
+            let last = if order == 1 { a.title > b.title } else if order == 2 { a.mib > b.mib } else { a.wer > b.wer }
+            if !first && !last { .Equal } else if first != reverse { .Less } else { .Greater }
+        })
+    }
+    rows
+}
+
+fn model_table(d: Desk, mut v: ui.View<Event>, t: Ink) {
+    let rows = sorted_models(d.ordering,d.reverse)
+    v.col("table",ui.Box { style: t.border, gap: 1.0 }) { mut v =>
+        v.row("header",ui.Box { style: t.head, h: .Fixed(34.0), align: .Center }) { mut v =>
+            let titles = ["Modelo","Download","FLEURS (WER / CER)"]
+            for i in 0..3u64 {
+                let col = i.to_i32()+1
+                let arrow = if d.ordering != col { "↕" } else if d.reverse { "↓" } else { "↑" }
+                let w: ui.Sizing = if i == 0 { .Fill } else if i == 1 { .Fixed(97.0) } else { .Fixed(142.0) }
+                v.row_ix(i,ui.Box { w, align: .Center }) { mut v =>
+                    v.on_click(.Order(col))
+                    v.text("sort","${titles[i]}  $arrow",t.h)
+                }
+            }
+        }
+        v.row("source",ui.Box { style: t.band, h: .Fixed(28.0), align: .Center }) { mut v =>
+            v.text("name","  Benchmark TinyASR   ·   Português (pt)   ·   399 a 400 áudios por modelo",t.muted)
+        }
+        for m in rows {
+            let chosen = d.inputs[10] == m.id
+            v.row(m.id,ui.Box { align: .Center, h: .Fixed(37.0), style: if chosen { t.stripe } else { t.band } }) { mut v =>
+                v.on_click(.Edit(10,m.id.clone()))
+                v.text("radio",if chosen { "◉  " } else { "○  " },if chosen { t.accent } else { t.muted })
+                v.text("model",m.title,t.normal)
+                if m.id == "tinyasr" { v.text("opt","   Opcional",t.accent) }
+                else if m.id == d.setup.model { v.text("rec","   Recomendado",t.muted) }
+                v.space()
+                v.text_box("size",m.size,.Fixed(97.0),.Hug,t.normal)
+                v.text_box("scores",m.scores,.Fixed(142.0),.Hug,if m.wer < 0 { t.muted } else { t.normal })
+            }
+        }
+    }
+    v.row("help",ui.Box { align: .Center }) { mut v =>
+        v.text("meaning","WER mede erros por palavra e CER, por caractere. Quanto menor, melhor.",t.muted)
+        v.space()
+        v.button_styled("more","Dados e fontes",t.btn,.Source)
+    }
+    if d.sources {
+        v.text_box("source","https://dkaraush.github.io/tinyasr/benchmark.html\n400 áudios para TinyASR, Tiny e Small. 399 para Base, Large v3 e Turbo. Medium sem resultado comparável.",.Fill,.Hug,t.muted)
+    }
+}
+
+test "missing FLEURS scores remain last in either order" {
+    let up = sorted_models(3,false)
+    let down = sorted_models(3,true)
+    assert up[0].id == "large-v3" && up[6].id == "medium"
+    assert down[0].id == "tiny" && down[6].id == "medium"
+}
+
+fn wizard(d: Desk, mut v: ui.View<Event>, t: Ink) {
+    let titles = ["Primeiro, um combinado","Vamos preparar o ScribaDev","Modelo de transcrição",
+        "Separar quem falou (opcional)","Preparando o ScribaDev","Tudo pronto!"]
+    let step = d.setup.stage
+    v.scroll("wizard",ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
+        v.text_box("title",titles[step],.Fill,.Hug,t.deal)
+        if step == 0 {
+            v.text_box("intro","O ScribaDev grava direto da sua máquina, sem nenhum bot entrar na reunião. As outras pessoas podem não perceber que a gravação começou.",.Fill,.Hug,t.muted)
+            v.text("warn","• Avise no começo da call.",t.h)
+            v.text_box("ask","Vou gravar para gerar a ata, tudo bem?",.Fill,.Hug,t.normal)
+            v.text_box("permissions","• Se alguém não estiver confortável, não grave.",.Fill,.Hug,t.h)
+            v.text_box("rule","• Confira as regras da sua empresa e do cliente antes de começar.",.Fill,.Hug,t.normal)
+            v.text_box("privacy","• A ata é da conversa toda. Cuide das notas e da transcrição como cuidaria da própria reunião.",.Fill,.Hug,t.normal)
+            v.text("deal","Combinado assim? Então vamos configurar o resto.",t.muted)
+        } else if step == 1 {
+            v.text("machine","Sua máquina · ${d.setup.detail}",t.h)
+            v.text("choice","Modelo recomendado · ${d.setup.model}",t.normal)
+            v.button_styled("fast","Instalação Expressa · aplicar as recomendações",if d.setup.advanced { t.btn } else { t.primary },.Advanced(false))
+            v.button_styled("advanced","Instalação Avançada · escolher modelo e componentes",if d.setup.advanced { t.primary } else { t.btn },.Advanced(true))
+        } else if step == 2 {
+            v.text_box("subtitle","Escolha um modelo para transcrever localmente. A recomendação considera o hardware desta máquina.",.Fill,.Hug,t.muted)
+            model_table(d,mut v,t)
+            if d.inputs[10] == "tinyasr" {
+                v.row("language",ui.Box { gap: 6.0 }) { mut v =>
+                    let options = ["auto","pt","en","es","it"]
+                    let labels = ["TinyLID","Português","Inglês","Espanhol","Italiano"]
+                    for i in 0..options.len() {
+                        v.button_styled(options[i],labels[i],if d.inputs[11] == options[i] { t.primary } else { t.btn },.Edit(11,options[i].clone()))
+                    }
+                }
+            }
+        } else if step == 3 {
+            v.text_box("voices","A nota mostra quem disse o quê. Você pode pular esta etapa e ativar a diarização depois em Configurações.",.Fill,.Hug,t.muted)
+            v.text("status",if d.setup.voices { "Modelos instalados e verificados." } else { "Modelos indisponíveis neste pacote." },t.normal)
+            v.text("detect","1   Detecção de fala",t.h)
+            v.text("speech","O modelo pyannote identifica os trechos em que cada pessoa fala.",t.normal)
+            v.text("group","2   Agrupamento das vozes",t.h)
+            v.text("match","O WeSpeaker compara os trechos e agrupa as falas de cada participante.",t.normal)
+            v.text("process","3   Processamento local",t.h)
+            v.text_box("cpu","O motor sherpa-onnx usa a CPU. A separação pode aumentar o tempo de processamento da nota.",.Fill,.Hug,t.normal)
+        } else if step == 4 {
+            v.text("progress","Baixando e verificando ${d.inputs[10]}…",t.normal)
+        } else {
+            v.text_box("finish","Modelo verificado. Você pode iniciar uma gravação na tela principal e ajustar a detecção nas configurações.",.Fill,.Hug,t.normal)
+        }
+    }
+    v.row("nav",ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+        if step > 0 && step < 4 { v.button_styled("back","Voltar",t.btn,.SetupStep(false)) }
+        v.space()
+        if step == 0 { v.button_styled("deal","Entendi, combinado",t.primary,.SetupStep(true)) }
+        if step == 1 || step == 2 { v.button_styled("next","Continuar",t.primary,.SetupStep(true)) }
+        if step == 3 {
+            v.button_styled("skip","Pular por enquanto",t.btn,.Install(false))
+            if d.setup.voices { v.button_styled("enable","Ativar e continuar",t.primary,.Install(true)) }
+        }
+        if step == 5 { v.button_styled("use","Começar a usar",t.primary,.Save) }
+    }
+}
+
+fn install_selection(mut d: Desk, voices: bool) {
+    for i in 0..d.form.len() {
+        let field = d.form[i]
+        if field.key == "device" && field.table == "whisper" { d.inputs[i+16] = d.setup.device.clone() }
+        if field.table == "diarization" && field.key == "enabled" { d.inputs[i+16] = if voices { "true" } else { "false" } }
+    }
+    d.todo = ["components","--model",d.inputs[10].clone()]
+    d.setup.stage = 4
+}

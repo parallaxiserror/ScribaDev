@@ -1,0 +1,94 @@
+namespace scriba_cli
+
+struct Draft {
+    path: str = ""
+    initial: str = ""
+    lines: Vec<str> = []
+    page: u64 = 0
+    meeting: bool = false
+    present: bool = false
+    discard: bool = false
+}
+
+fn draft_from(path: str, text: str, present: bool, meeting: bool) -> Draft {
+    let doc = Draft { path: path.clone(), initial: text.clone(), present, meeting }
+    let body = text.replace("\r\n","\n")
+    for line in body.split("\n") { doc.lines.push(line.clone()) }
+    if doc.lines.is_empty() { doc.lines.push("") }
+    doc
+}
+
+fn draft_text(doc: Draft) -> str {
+    let result = ""
+    let separator = if doc.initial.contains("\r\n") { "\r\n" } else { "\n" }
+    for i in 0..doc.lines.len() {
+        if i != 0 { result.push(separator) }
+        result.push(doc.lines[i])
+    }
+    result
+}
+
+fn read_draft(path: str, meeting: bool) -> Draft needs { std.sys.Fs } fails { DbError } {
+    let present = exists(path)
+    if !present && meeting { fail .Query }
+    let text = if present { std.sys.Fs.read_text(path) catch { _ => fail .Query } } else { "" }
+    draft_from(path,text,present,meeting)
+}
+
+fn save_draft(doc: Draft) needs { std.sys.Fs, std.sys.Env } fails { DbError } {
+    if !doc.meeting { std.sys.Fs.make_dir_all(profile()) catch { _ => fail .Query } }
+    if doc.present != exists(doc.path) { fail .Query }
+    if doc.present && (std.sys.Fs.read_text(doc.path) catch { _ => fail .Query }) != doc.initial { fail .Query }
+    let text = draft_text(doc)
+    if doc.meeting && text.trim().is_empty() { fail .Query }
+    if text == doc.initial { return }
+    save_previous(doc.path)?
+    store_text(doc.path,text)?
+}
+
+fn edit_line(mut doc: Draft, pos: u64, insert: bool) {
+    if pos >= doc.lines.len() { return }
+    let lines: Vec<str> = []
+    for i in 0..doc.lines.len() {
+        if i != pos || insert { lines.push(doc.lines[i].clone()) }
+        if insert && i == pos { lines.push("") }
+    }
+    if lines.is_empty() { lines.push("") }
+    doc.lines = move lines
+    doc.page = std.num.min(doc.page,(doc.lines.len()-1)/50)
+    doc.discard = false
+}
+
+fn editor_view(doc: Draft, mut v: ui.View<Event>, t: Ink) {
+    v.row("controls",ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        v.button_styled("prev","‹",t.btn,.DraftAction("prev"))
+        v.text("page","${doc.page+1} / ${(doc.lines.len()+49)/50}",t.normal)
+        v.button_styled("next","›",t.btn,.DraftAction("next"))
+        v.space()
+        v.button_styled("cancel",if doc.discard { "Descartar alterações" } else { "Cancelar" },t.btn,.DraftAction("cancel"))
+        v.button_styled("save","Salvar",t.primary,.DraftAction("save"))
+    }
+    v.scroll("document",ui.Box { gap: 4.0, h: .Fill }) { mut v =>
+        for i in (doc.page*50)..std.num.min(doc.lines.len(),(doc.page+1)*50) {
+            v.row_ix(i,ui.Box { gap: 4.0, align: .Center }) { mut v =>
+                v.text_box("line","${i+1}",.Fixed(40.0),.Hug,t.muted)
+                v.field("value","Linha ${i+1}",doc.lines[i],ui.FieldSpec { style: t.field }) { move s => Event.DraftText(i,move s) }
+                v.button_styled("insert","+",t.btn,.DraftRow(i,true))
+                v.button_styled("remove","−",t.btn,.DraftRow(i,false))
+            }
+        }
+    }
+    v.key(.Escape,ui.Mods {},.DraftAction("cancel"))
+}
+
+test "markdown draft preserves blank lines, newline style and UTF-8" {
+    let text = "Título\r\n\r\n- [ ] Ação\r\n"
+    let doc = draft_from("",text,true,true)
+    assert draft_text(doc) == text
+    edit_line(mut doc,1,true)
+    assert doc.lines.len() == 5
+    doc.lines[2] = "Nova"
+    assert draft_text(doc).contains("\r\nNova\r\n")
+    edit_line(mut doc,2,false)
+    assert draft_text(doc) == text
+}

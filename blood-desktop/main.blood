@@ -1,0 +1,327 @@
+namespace scriba_cli
+
+pub fn main() -> u8 {
+    provide { std.tasks.PoolTasks, std.sys.Host, std.sys.FsSys, std.Unsafe, Sql, Platform, std.os.Libc, ui.WindowHost, Audio, Decoder, Tiny, Library, Voices, Power, Titles, Secrets, Capacity } {
+        let args = std.os.args()
+        let cmd = if args.is_empty() { "run" } else { args[0].clone() }
+        if cmd == "--check-worker" {
+            let jobs = std.sync.Channel.new<Vec<str>>(1)
+            let done = std.sync.Channel.new<Output>(1)
+            let ok = false
+            scope {
+                let task = fork { worker(jobs,done) }
+                let _ = jobs.try_send(["--version"])
+                let result = done.recv() catch { _ => Output { text: "", code: 1 } }
+                ok = result.code == 0 && result.text == "scribadev v@app_version@"
+                jobs.close()
+                let _ = task.join_ok()
+            }
+            jobs.release()
+            done.release()
+            return if ok { 0 } else { 1 }
+        }
+        if cmd == "components" {
+            if args.contains("--voices") || args.contains("--cuda") {
+                if args.contains("--voices") {
+                    if (try voice_models()).is_err() { std.os.write_stderr("Modelos de voz ausentes ou inválidos.\n")
+                        return 1
+                    }
+                    let lib = load_module(app_dir(),"scriba_voices")
+                    if lib == 0 { return 1 }
+                    defer { let _ = Library.unload(lib) }
+                    if Platform.symbol(lib,c"scriba_diarize") == 0 { return 1 }
+                    std.os.print("Separação de vozes: OK · sherpa-onnx\n") catch { _ => return 1 }
+                }
+                if args.contains("--cuda") {
+                    let b = backend() catch { _ => return 1 }
+                    defer { let _ = Library.unload(b.lib) }
+                    if b.available != "cuda" { std.os.write_stderr("CUDA indisponível.\n")
+                        return 1
+                    }
+                    std.os.print("CUDA: OK\n") catch { _ => return 1 }
+                }
+                if !args.contains("--model") { return 0 }
+            }
+            let out = components(args)
+            if out.code == 0 { std.os.print(out.text) catch { _ => return 1 } }
+            else { std.os.write_stderr(out.text) }
+            return out.code.to_u8()
+        }
+        if cmd == "detect" {
+            let watch = Monitor {}
+            let once = args.contains("--once")
+            let last = ""
+            loop {
+                let settings = config(profile()) catch { _ => return 1 }
+                let options = detection(settings)
+                poll_call(mut watch,options) catch { _ => return 1 }
+                if once || watch.current.name != last {
+                    let msg = if watch.current.name.is_empty() { "Nenhuma ligação em andamento" } else { watch.current.name.clone() }
+                    std.os.print("$msg\n") catch { _ => return 1 }
+                    last = watch.current.name.clone()
+                }
+                if once { return 0 }
+                std.sys.Clock.sleep(std.time.millis(options.interval))
+            }
+        }
+        if cmd == "--profile-ai" && args.len() == 2 {
+            let bytes = std.bytes.Bytes.new()
+            std.os.read_stdin(mut bytes) catch { _ => return 1 }
+            let request = bytes.to_str() catch { _ => return 2 }
+            if request.trim().is_empty() { return 2 }
+            let answer = author_ai(request,args[1] == "jargon") catch { _ => return 1 }
+            std.os.print(answer) catch { _ => return 1 }
+            return 0
+        }
+        if cmd == "devices" {
+            let list = devices() catch { _ => return 1 }
+            std.os.print("$list\n") catch { _ => return 1 }
+            return 0
+        }
+        if cmd == "record" {
+            let sec = if args.len() == 2 { std.num.parse_i64(args[1]) catch { _ => 0 } } else { 0 }
+            if sec < 1 || sec > 86400 { std.os.write_stderr("Informe a duração em segundos.\n")
+                return 2
+            }
+            let s = start_session() catch { _ => {
+                std.os.write_stderr("Falha ao abrir os dispositivos de gravação.\n")
+                return 1
+            } }
+            for _ in 0..sec {
+                if !active_session(s) { break }
+                std.sys.Clock.sleep(std.time.millis(1000))
+            }
+            let folder = finish_session(move s) catch { _ => {
+                std.os.write_stderr("A captura foi interrompida. Verifique a gravação parcial.\n")
+                return 1
+            } }
+            std.os.print("$folder\n") catch { _ => return 1 }
+            return 0
+        }
+        if cmd == "split" || cmd == "archive" || cmd == "process" || cmd == "summarize" || cmd == "chat" || cmd == "transcribe" || cmd == "export-note" {
+            if args.len() < 2 || args[1].trim().is_empty() { return 2 }
+            let folder = clean_folder(args[1])
+            if !valid_dir(folder) { std.os.write_stderr("Pasta de reunião inválida.\n")
+                return 1
+            }
+            let key = std.path.join(folder,"meta.json")
+            if args.contains("--when-ready") && (cmd == "transcribe" || cmd == "process" || cmd == "summarize") {
+                loop {
+                    let meta = read_object(key) catch { _ => return 1 }
+                    if value(meta,"status") != "recording" { break }
+                    std.sys.Clock.sleep(std.time.millis(1000))
+                }
+            }
+            if exists(std.path.join(folder,".lock")) {
+                std.os.write_stderr("Reunião em processamento.\n")
+                return 1
+            }
+            let .Some(lock) = std.sys.Fs.try_lock_path(key) catch { _ => return 1 } else {
+                std.os.write_stderr("Reunião em processamento.\n")
+                return 1
+            }
+            defer { lock.release() }
+            if cmd == "chat" {
+                let bytes = std.bytes.Bytes.new()
+                std.os.read_stdin(mut bytes) catch { _ => return 1 }
+                let question = bytes.to_str() catch { _ => return 2 }
+                if question.trim().is_empty() { return 2 }
+                let answer = ai_meeting(folder,question) catch { _ => {
+                    std.os.write_stderr("Falha no chat. Confira o provedor e as credenciais.\n")
+                    return 1
+                } }
+                std.os.print("$answer\n") catch { _ => return 1 }
+                return 0
+            }
+            if cmd == "split" {
+                if args.len() != 3 { return 2 }
+                let parts = split_meeting(folder,args[2]) catch { _ => {
+                    std.os.write_stderr("Falha ao dividir a reunião. Confira as faixas e deixe mais de cinco segundos de cada lado.\n")
+                    return 1
+                } }
+                std.os.print("$parts\n") catch { _ => return 1 }
+                return 0
+            }
+            if cmd == "archive" {
+                if args.len() != 3 { return 2 }
+                archive_tracks(clean_folder(args[1]),args[2]) catch { _ => {
+                    std.os.write_stderr("Não foi possível compactar as faixas. Verifique os arquivos e o formato.\n")
+                    return 1
+                } }
+                std.os.print("Áudio compactado. Os arquivos WAV originais foram preservados.\n") catch { _ => return 1 }
+                return 0
+            }
+            if cmd == "transcribe" || cmd == "process" {
+                let file = transcribe(args) catch { e => {
+                    std.os.write_stderr("${speech_error(e)}\n")
+                    return 1
+                } }
+                if cmd == "transcribe" {
+                    std.os.print("$file\n") catch { _ => return 1 }
+                    return 0
+                }
+            }
+            let cfg = config(profile()) catch { _ => return 1 }
+            let enabled = if cfg.get_table("summary") is .Some(table) { table.get_bool("enabled") ?? false } else { false }
+            let failed = false
+            if cmd == "summarize" || (cmd == "process" && enabled) {
+                if (try ai_meeting(folder,"")).is_err() {
+                    std.os.write_stderr("Não foi possível gerar o resumo. Verifique o provedor, o modelo e as credenciais.\n")
+                    if cmd == "summarize" { return 1 }
+                    failed = true
+                }
+            }
+            let path = publish_note(folder) catch { _ => {
+                std.os.write_stderr("Falha ao exportar ou indexar a nota.\n")
+                return 1
+            } }
+            if cmd == "process" && !failed {
+                if cfg.get_table("audio") is .Some(audio) {
+                    let format = audio.get_str("archive_format") ?? "opus"
+                    if (audio.get_bool("keep_audio") ?? true) && (format == "opus" || format == "flac") {
+                        archive_tracks(folder,format) catch { _ => std.os.write_stderr("Aviso ao compactar. Áudio original preservado.\n") }
+                    }
+                }
+            }
+            std.os.print("$path\n") catch { _ => return 1 }
+            return if failed { 1 } else { 0 }
+        }
+        if cmd == "doctor" {
+            let s = speech_settings(["doctor"]) catch { _ => return 1 }
+            let engine = backend() catch { _ => return 1 }
+            defer { let _ = Library.unload(engine.lib) }
+            let installed = if s.compact { (try checked_package(tiny_folder())).is_ok() } else { !s.model.is_empty() }
+            let selected = if s.cloud { "nuvem" } else if !s.compact && (s.device == "auto" || s.device == engine.available) { engine.available.clone() } else { "cpu" }
+            let path = if !installed { "indisponível" } else { s.model.clone() }
+            let gpu = if engine.available == "cpu" { "" } else { ", ${engine.available}" }
+            std.os.print("Perfil: ${profile()}\nArquivo: $path\nDispositivo: $selected (solicitado: ${s.device})\nDisponíveis: cpu$gpu\n") catch { _ => return 1 }
+            if !args.contains("--ui") { return 0 }
+        }
+        if cmd == "--check-runtime" || cmd == "doctor" {
+            if !validate_layout() { return 1 }
+            std.os.print("ScribaDev v@app_version@ · Blood · UI OK\n") catch { _ => return 1 }
+            return 0
+        }
+        if cmd == "--capture-set" && args.len() == 2 {
+            if render_gallery(args[1]) { return 0 }
+            return 1
+        }
+        if cmd == "voices" && args.len() == 5 && args[2] == "--confirm" {
+            let folder = clean_folder(args[1])
+            let list = roster(folder) catch { _ => return 1 }
+            for i in 0..list.rows.len() {
+                if list.rows[i].old == args[3] {
+                    list.rows[i].current = args[4].clone()
+                    list.rows[i].confirmed = true
+                    apply_labels(folder,list) catch { _ => return 1 }
+                    return 0
+                }
+            }
+            return 2
+        }
+        if cmd == "--capture-home" && args.len() == 2 {
+            if capture(args[1],example(),580,680) { return 0 }
+            return 1
+        }
+        if dispatch(args) is .Some(out) {
+            if out.code != 0 && cmd == "live" { std.os.write_stderr(out.text) }
+            else { std.os.print(out.text) catch { _ => return 1 } }
+            return out.code.to_u8()
+        }
+        let page: Panel = if cmd == "notes" { .Notes } else if cmd == "settings" { .Settings }
+            else if cmd == "wizard" { .Author } else if cmd == "setup" { .Setup }
+            else if cmd == "timesheet" && args.len() == 1 { .Hours }
+            else if cmd == "run" { .Home } else {
+                std.os.write_stderr("Comando indisponível: $cmd\n")
+                return 2
+            }
+        let d = initial(page) catch { _ => {
+            std.os.write_stderr("Falha ao abrir o perfil ou índice de reuniões.\n")
+            return 1
+        } }
+        if d.panel == .Setup { probe_setup(mut d) }
+        let width: f32 = if d.panel == .Author { 840.0 } else if d.panel == .Setup { 680.0 } else if d.panel == .Settings || d.panel == .Notes { 880.0 } else if d.panel == .Hours { 820.0 } else { 580.0 }
+        let height: f32 = if d.panel == .Author { 720.0 } else if d.panel == .Setup { 560.0 } else { 680.0 }
+        let host = ui.Window.open(width,height,"ScribaDev",if d.theme == "light" { .Light } else { .Dark },.Standard { min_w_pt: 500.0, min_h_pt: 400.0 })
+        if !host.is_open() {
+            std.os.write_stderr("Falha ao abrir a janela do ScribaDev.\n")
+            return 2
+        }
+        defer host.close()
+        if d.panel != .Setup && !register_keys(mut host,d) { d.message = "Um dos atalhos globais está inválido ou em uso." }
+        let scene = ui.Scene.new<Event>(width,height)
+        let startup = ui.Cmds.new<Event>()
+        startup.after(std.time.millis(500),.Detect)
+        ui.dispatch_enqueue(mut scene,move startup)
+        let jobs = std.sync.Channel.new<Vec<str>>(1)
+        let done = std.sync.Channel.new<Output>(1)
+        scope {
+            let task = fork { worker(jobs,done) }
+            host.run_with(mut scene,mut d,16,draw) { mut state, move e, move cmds =>
+                let tick = e is .Tick
+                let before = state.session.is_some()
+                if e is .Detect {
+                    cmds.after(std.time.millis(state.options.interval),.Detect)
+                    if state.panel == .Setup { return move cmds }
+                    if state.panel == .Log && state.log.auto { state.log.rows = load_log(std.path.join(profile(),"scribadev.log")) catch { _ => state.log.rows.clone() } }
+                    let was_idle = state.monitor.current.name.is_empty()
+                    if (try poll_call(mut state.monitor,state.options)).is_err() {
+                        let now = std.sys.Clock.now().to_f64()/1000000000.0
+                        if state.monitor.missing < 0.0 { state.monitor.missing = now }
+                        if now-state.monitor.missing > 8.0 { state.monitor = Monitor {} }
+                    }
+                    let idle = state.monitor.current.name.is_empty()
+                    if was_idle && !idle && !before && state.options.auto {
+                        handle(mut state,.Record) catch { _ => () }
+                        state.automatic = state.session.is_some()
+                    } else if !was_idle && idle && before && state.automatic {
+                        handle(mut state,.Record) catch { _ => () }
+                    }
+                }
+                else if e is .Poll {
+                    if done.try_recv() is .Ok(output) {
+                        state.busy = false
+                        if !state.author.pending.is_empty() {
+                            if output.code != 0 { state.message = output.text }
+                            else if state.author.pending == "jargon" {
+                                state.author.fields[3] = output.text
+                                state.author.prompt = ""
+                                state.message = "Termos sugeridos pela IA."
+                            } else if parse_author(mut state.author,output.text) { state.message = "Gerado por IA e validado." }
+                            else { state.message = "A resposta da IA não passou na validação." }
+                            state.author.pending = ""
+                        } else if state.chat_pending && output.code == 0 {
+                            state.reply = output.text
+                            state.message = ""
+                        } else { state.message = output.text }
+                        if state.panel == .Setup && state.setup.stage == 4 {
+                            state.setup.stage = if output.code == 0 { 5 } else { 3 }
+                            if output.code == 0 { state.message = "" }
+                        }
+                        state.chat_pending = false
+                        refresh(mut state) catch { _ => () }
+                    } else { cmds.after(std.time.millis(200),.Poll) }
+                }
+                else if e is .Quit { cmds.quit() }
+                else { handle(mut state,move e) catch { _ => state.message = "Falha ao executar a operação. Verifique os arquivos e as permissões." } }
+                if !state.todo.is_empty() {
+                    let args = std.mem.replace(mut state.todo,Vec.new<str>())
+                    if jobs.try_send(move args) is .Ok(_) {
+                        state.busy = true
+                        cmds.after(std.time.millis(200),.Poll)
+                    } else { state.message = "Não foi possível iniciar a tarefa." }
+                }
+                if state.session.is_some() && (!before || tick) { cmds.after(std.time.millis(1000),.Tick) }
+                move cmds
+            }
+            jobs.close()
+            if d.session.take() is .Some(active) {
+                let _ = finish_session(move active) catch { _ => "" }
+            }
+            let _ = task.join_ok()
+        }
+        jobs.release()
+        done.release()
+        0
+    }
+}

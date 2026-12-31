@@ -1,0 +1,295 @@
+namespace scriba_cli
+
+// Resolve all calls before creating a model. The loader is rooted next to
+// this executable, including when a meeting's directory is the current one.
+extern service Decoder {
+    @indirect fn codec(fnptr: u64, @ptr name: [u8], flac: i32, mut rate: u64, mut channels: u64, mut frames: u64) -> u64
+    @indirect fn read(fnptr: u64, handle: u64, @ptr mut data: [u8], size: i64) -> i64
+    @indirect fn split(fnptr: u64, @ptr input: [u8], @ptr first: [u8], @ptr last: [u8], flac: i32, at: f64, mut left: f64, mut right: f64) -> i32
+    @indirect fn encode(fnptr: u64, @ptr src: [u8], @ptr dest: [u8], flac: i32) -> u64
+    @indirect fn device(addr: u64, @ptr cuda: [u8]) -> i32
+    @indirect fn cores(addr: u64) -> i32
+    @indirect fn open(addr: u64, @ptr path: [u8], gpu: i32) -> u64
+    @indirect fn close(addr: u64, ctx: u64)
+    @indirect fn infer(addr: u64, ctx: u64, @ptr samples: [f32], count: i32, threads: i32, beam: i32,
+        @ptr language: [u8], @ptr prompt: [u8], @ptr vad: [u8], threshold: f32, silence: i32) -> i32
+    @indirect fn segment(addr: u64, ctx: u64, i: i32, mut start: i64, mut end: i64, @ptr mut out: [u8], limit: i32) -> i32
+}
+
+enum SpeechError { Engine, Model, Config, Audio, Read, Infer, Empty, Save, Usage, Busy }
+
+struct Backend {
+    lib: u64
+    codec: u64
+    read: u64
+    release: u64
+    open: u64
+    close: u64
+    infer: u64
+    segment: u64
+    available: str
+    cores: i32
+}
+
+fn backend() -> Backend needs { Platform, Decoder, Library } fails { SpeechError } {
+    let dir = app_dir()
+    let lib = load_engine(dir)
+    if lib == 0 { fail .Engine }
+    errdefer { let _ = Library.unload(lib) }
+    let device = Platform.symbol(lib,c"scriba_whisper_v1")
+    let cores = Platform.symbol(lib,c"scriba_cores")
+    let open = Platform.symbol(lib,c"scriba_open")
+    let close = Platform.symbol(lib,c"scriba_close")
+    let infer = Platform.symbol(lib,c"scriba_infer")
+    let segment = Platform.symbol(lib,c"scriba_segment")
+    if device == 0 || cores == 0 || open == 0 || close == 0 || infer == 0 || segment == 0 { fail .Engine }
+    let gpu = Decoder.device(device,terminated(std.path.join(dir,"cuda/ggml-cuda.dll")))
+    Backend { lib, codec: Platform.symbol(lib,c"scriba_codec_open"), read: Platform.symbol(lib,c"scriba_codec_read"),
+        release: Platform.symbol(lib,c"scriba_codec_close"), open, close, infer, segment, available: if gpu == 1 { "cuda" } else if gpu == 2 { "metal" } else { "cpu" },
+        cores: Decoder.cores(cores) }
+}
+
+struct Speech {
+    cloud: bool = false
+    endpoint: str = ""
+    key: str = ""
+    cloud_model: str = ""
+    compact: bool = false
+    voices: VoiceOptions = VoiceOptions {}
+    model: str = "large-v3-turbo"
+    device: str = "auto"
+    language: str = "pt"
+    prompt: str = ""
+    fix: bool = true
+    vad: str = ""
+    threshold: f32 = 0.0
+    silence: i32 = 0
+    threads: i32 = 0
+    beam: i32 = 3
+}
+
+fn model_file(name: str, override: bool) -> str needs { Platform, std.sys.Fs, std.sys.Env } {
+    if std.path.is_abs_in(flavor(),name) && exists(name) { return name.clone() }
+    if override && name != "tinyasr" {
+        if std.sys.Env.var_non_empty("SCRIBA_WHISPER_MODEL") is .Some(path) {
+            if std.path.is_abs_in(flavor(),path) && exists(path) { return path }
+        }
+    }
+    if name.contains("/") || name.contains("\\") || name.contains("..") || name.contains(":") { return "" }
+    let file = if name.starts_with("ggml-") { name.clone() } else { "ggml-$name" }
+    if !file.ends_with(".bin") { file.push(".bin") }
+    let exe = app_dir()
+    for base in [profile(),exe.clone(),std.path.join(exe,"../Resources")] {
+        if !std.path.is_abs_in(flavor(),base) { continue }
+        let path = std.path.join(base,"models/$file")
+        if exists(path) { return path }
+    }
+    ""
+}
+
+fn speech_settings(args: Vec<str>) -> Speech needs { Platform, std.sys.Env, std.sys.Fs } fails { SpeechError } {
+    let cfg = config(profile()) catch { _ => fail .Config }
+    let s = Speech {}
+    let vad = true
+    if cfg.get_table("whisper") is .Some(table) {
+        if (table.get_str("engine") ?? "local") == "cloud" {
+            s.cloud = true
+            s.cloud_model = (table.get_str("cloud_model") ?? "whisper-large-v3-turbo").trim()
+            s.endpoint = (table.get_str("cloud_base_url") ?? "").trim()
+            if s.endpoint.is_empty() { s.endpoint = "https://api.groq.com/openai/v1" }
+            while s.endpoint.ends_with("/") { s.endpoint = s.endpoint[0..s.endpoint.len()-1].clone() }
+            s.key = table.get_str("cloud_api_key") ?? ""
+        }
+        s.model = table.get_str("model") ?? "large-v3-turbo"
+        s.language = table.get_str("language") ?? "pt"
+        s.device = table.get_str("device") ?? "auto"
+        s.prompt = table.get_str("hotwords") ?? ""
+        s.fix = table.get_bool("vocab_fix") ?? true
+        s.threads = std.num.clamp(table.get_int("cpu_threads") ?? 0,0,64).to_i32()
+        s.beam = scriba.whisper_beam(std.num.clamp(table.get_int("beam_size") ?? 3,-1,8).to_i32())
+        vad = table.get_bool("vad_filter") ?? true
+        s.threshold = (table.get_float("vad_threshold") ?? 0.0).to_f32()
+        s.silence = std.num.clamp(table.get_int("vad_min_silence_ms") ?? 0,0,2147483647).to_i32()
+    }
+    if cfg.get_table("diarization") is .Some(diar) {
+        s.voices.enabled = diar.get_bool("enabled") ?? false
+        s.voices.only_ac = diar.get_bool("only_on_ac") ?? true
+        s.voices.low = std.num.clamp(diar.get_int("min_speakers") ?? 0,0,999).to_i32()
+        s.voices.high = std.num.clamp(diar.get_int("max_speakers") ?? 0,0,999).to_i32()
+        s.voices.chunk = std.num.clamp(diar.get_int("chunk_minutes") ?? 3,0,1440).to_i32()*60
+    }
+    let i: u64 = 2
+    while i < args.len() {
+        if args[i] == "--when-ready" { i += 1
+            continue
+        }
+        if args[i] == "--cpu" { s.device = "cpu" }
+        else if args[i] == "--speakers" && i+1 < args.len() {
+            i += 1
+            s.voices.count = std.num.parse_i32(args[i]) catch { _ => fail .Usage }
+            if s.voices.count < 1 || s.voices.count > 999 { fail .Usage }
+        }
+        else if args[i] == "--no-vad" { vad = false }
+        else if args[i] == "--model" && i+1 < args.len() { i += 1
+            s.model = args[i].clone()
+        } else if args[i] == "--language" && i+1 < args.len() { i += 1
+            s.language = args[i].clone()
+        } else { fail .Usage }
+        i += 1
+    }
+    if s.cloud {
+        s.model = s.cloud_model.clone()
+        return s
+    }
+    if s.model.is_empty() { s.model = "large-v3-turbo" }
+    if s.model == "tinyasr" || s.model == std.path.join(tiny_folder(),"en-es-it-pt.tzf") {
+        s.compact = true
+        s.model = std.path.join(tiny_folder(),"en-es-it-pt.tzf")
+        return s
+    }
+    if vad { s.vad = model_file("silero-v5.1.2",false) }
+    s.model = model_file(s.model,true)
+    s
+}
+
+@derive(std.Json)
+struct Turn { start: f64, end: f64, speaker: str, text: str }
+
+struct Timeline {
+    remote: Vec<f32> = []
+    offset: f64 = 0.0
+    voices: str = ""
+    deferred: bool = false
+    voice_error: bool = false
+    languages: Map<str,str> = Map.new<str,str>(), turns: Vec<Turn> = [], duration: f64 = 0.0 }
+
+fn merge_turns(mut timeline: Timeline) {
+    timeline.turns.sort_by(|a,b| if a.start < b.start { .Less } else if a.start > b.start { .Greater } else { .Equal })
+    let merged = Vec.new<Turn>()
+    let length: u64 = 0
+    for t in timeline.turns {
+        let n = std.text.char_count(t.text)
+        if !merged.is_empty() {
+            let end = merged.len()-1
+            if merged[end].speaker == t.speaker && t.start-merged[end].end <= 2.0 && length+n < 600 {
+                merged[end].text.push(" ")
+                merged[end].text.push(t.text)
+                merged[end].end = std.num.max(merged[end].end,t.end)
+                length += n+1
+                continue
+            }
+        }
+        merged.push(t.clone())
+        length = n
+    }
+    timeline.turns = move merged
+}
+
+fn decode_track(b: Backend, m: Compact, ctx: u64, s: Speech, path: str, who: str, offset: f64, mut timeline: Timeline)
+    needs { Secrets, Platform, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Fs, std.os.Libc, Decoder, Tiny, std.Unsafe } fails { SpeechError } {
+    let stat = std.sys.Fs.lstat(path) catch { _ => fail .Read }
+    if stat.kind != .File { fail .Audio }
+    let fd = std.os.open(path,std.os.O_RDONLY,0) catch { _ => fail .Read }
+    defer { std.os.close(move fd) catch { _ => () } }
+    let rate: u64 = 0
+    let channels: u64 = 0
+    let frames: u64 = 0
+    let codec: u64 = 0
+    let lower = std.text.lower(path)
+    if lower.ends_with(".flac") || lower.ends_with(".opus") {
+        if b.codec == 0 || b.read == 0 || b.release == 0 { fail .Audio }
+        codec = Decoder.codec(b.codec,terminated(path),if lower.ends_with(".flac") { 1 } else { 0 },mut rate,mut channels,mut frames)
+        if codec == 0 { fail .Audio }
+    } else {
+        let header = std.sys.Fs.read_exact_at(fd,0,44) catch { _ => fail .Audio }
+        if !scriba.wave_format(header) { fail .Audio }
+        rate = scriba.le32(header,24)
+        channels = scriba.le16(header,22)
+        let size = fd.lseek(0,std.os.SEEK_END) catch { _ => fail .Read }
+        if rate < 8000 || rate > 384000 || channels == 0 || channels > 32 || size <= 44 ||
+            (size-44) % (channels*2) != 0 || scriba.wave_stale(header,size-44) { fail .Audio }
+        frames = (size-44)/(channels*2)
+    }
+    defer { if codec != 0 { Decoder.close(b.release,codec) } }
+    let duration = frames.to_f64()/rate.to_f64()
+    timeline.duration = std.num.max(timeline.duration,duration+offset)
+    let track = TinyTrack {}
+    defer { if track.file != 0 { Tiny.call(m.free_file,track.file) } }
+    let pos: u64 = 0
+    let last = ""
+    let buf = Vec.filled<u8>(65536,0)
+    while pos < frames {
+        let block_seconds: u64 = if s.cloud { 600 } else if !s.compact { 300 } else if m.lid != 0 && track.file == 0 { 15 } else { 2 }
+        let count = std.num.min(block_seconds*rate,frames-pos)
+        let samples = Vec.filled<f32>(count*16000/rate,0.0)
+        let at: u64 = 0
+        while at < count {
+            let block = std.num.min(rate,count-at)
+            let stride = channels*2
+            let bytes = if codec == 0 {
+                std.sys.Fs.read_exact_at(fd,44+(pos+at)*stride,block*stride) catch { _ => fail .Read }
+            } else {
+                let data = Vec.filled<u8>(block*stride,0)
+                let size = data.len().to_i64()
+                if Decoder.read(b.read,codec,mut data,size) != size { fail .Read }
+                data
+            }
+            let start = at*16000/rate
+            let end = start+block*16000/rate
+            if !scriba.resample_pcm(bytes,rate,channels,mut samples[start..end]) { fail .Audio }
+            at += block
+        }
+        if s.voices.enabled && who == "Participantes" {
+            timeline.offset = offset
+            timeline.remote.append_cloned(samples)
+        }
+        let base = pos.to_f64()/rate.to_f64()
+        pos += count
+        if s.compact {
+            if !samples.is_empty() {
+                push_tiny(m,s,mut track,samples)?
+                if track.file != 0 { drain_tiny(m,mut track,duration,who,offset,mut timeline)? }
+            }
+            continue
+        }
+        let audible = false
+        for x in samples {
+            if x > 0.0001 || x < -0.0001 { audible = true
+                break
+            }
+        }
+        if !audible { continue }
+        if s.cloud {
+            upload_chunk(s,samples,who,offset+base,mut timeline)?
+            continue
+        }
+        let n = Decoder.infer(b.infer,ctx,samples,samples.len().to_i32(),scriba.threads(s.threads,b.cores,false),s.beam,
+            terminated(s.language),terminated(s.prompt),terminated(s.vad),s.threshold,s.silence)
+        if n < 0 { fail .Infer }
+        for i in 0..n {
+            let t0: i64 = 0
+            let t1: i64 = 0
+            let len = Decoder.segment(b.segment,ctx,i,mut t0,mut t1,mut buf,65536)
+            if len < 0 || len > 65536 { fail .Infer }
+            let start = base+t0.to_f64()/100.0
+            let end = std.num.min(duration,base+t1.to_f64()/100.0)
+            let text = (std.text.from_utf8_slice(buf[0..len.to_u64()]) catch { _ => fail .Infer }).trim()
+            if start >= end || text.is_empty() || last == text { continue }
+            last = text.clone()
+            timeline.turns.push(Turn { start: start+offset, end: end+offset, speaker: who.clone(), text })
+        }
+    }
+    if track.file != 0 {
+        Tiny.call(m.finish,track.file)
+        drain_tiny(m,mut track,duration,who,offset,mut timeline)?
+        timeline.languages.insert(if who == "Eu" { "mic" } else { "loopback" },track.code.clone())
+    }
+}
+
+test "combine adjacent turns and retain microphone precedence" {
+    let t = Timeline { turns: [Turn { start: 0.0, end: 1.0, speaker: "Eu", text: "A" },
+        Turn { start: 0.0, end: 1.0, speaker: "Outros", text: "B" },
+        Turn { start: 2.0, end: 3.0, speaker: "Outros", text: "C" }] }
+    merge_turns(mut t)
+    assert t.turns.len() == 2 && t.turns[0].text == "A" && t.turns[1].text == "B C"
+}

@@ -1,0 +1,105 @@
+namespace scriba_cli
+
+struct Preview {
+    title: str = ""
+    client: str = ""
+    search: str = ""
+    selected: u64 = 0
+    source: Vec<u8> = []
+}
+
+fn select_note(mut d: Desk, index: u64) needs { std.sys.Fs, std.sys.FsSys, std.sys.Env, Sql, std.Unsafe } {
+    d.preview = Preview {}
+    d.content = ""
+    if index >= d.board.rows.len() { return }
+    let m = d.board.rows[index]
+    d.preview = Preview { selected: index, title: m.title.clone(), client: m.client.clone(),
+        source: read_or_empty(std.path.join(m.folder,"meta.json")) }
+    let .Some(out) = show_record(["show",m.folder.clone()]) else { return }
+    d.content = out.text
+}
+
+fn save_title(d: Desk) needs { Sql, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Clock } fails { DbError } {
+    let p = d.preview
+    if p.selected >= d.board.rows.len() || p.title.trim().is_empty() { fail .Query }
+    let folder = d.board.rows[p.selected].folder.clone()
+    let dir = profile()
+    let root = recordings(dir,config(dir)?)?
+    if !meeting_folders(root)?.contains(folder) || exists(std.path.join(folder,".lock")) { fail .Query }
+    let file = std.path.join(folder,"meta.json")
+    let .Some(lock) = std.sys.Fs.try_lock_path(file) catch { _ => fail .Query } else { fail .Query }
+    defer { lock.release() }
+    let before = read_object(file)?
+    if before != p.source { fail .Query }
+    let text = change_json(before,[quoted("title",p.title.trim()),quoted("client",p.client.trim())])?
+    save_previous(file)?
+    store_text(file,text)?
+    let _ = reindex(dir,root) catch { _ => {
+        store_file(file,before)?
+        fail .Query
+    } }
+}
+
+fn note_browser(d: Desk, mut v: ui.View<Event>, t: Ink) {
+    let p = d.preview
+    let wide = v.width() >= 762.0*d.zoom.to_f32()
+    v.row("columns",ui.Box { h: .Fill, gap: 14.0 }) { mut v =>
+        v.col("left",ui.Box { w: if wide { .Fixed(242.0) } else { .Fill }, h: .Fill, gap: 6.0 }) { mut v =>
+            v.text("title","Reuniões",t.h)
+            field_input(d,mut v,t,0,"filtrar notas (assunto, participante...)")
+            if wide && !d.board.rows.is_empty() {
+                v.button_styled("open","Abrir reunião",t.gear,.Open(p.selected))
+            }
+            v.scroll("list",ui.Box { h: .Fill, style: t.field, gap: 4.0 }) { mut v =>
+                if d.board.rows.is_empty() { v.text("empty","Nenhuma reunião encontrada.",t.muted) }
+                let last = ""
+                for i in 0..d.board.rows.len() {
+                    let m = d.board.rows[i]
+                    let stamp = display_time(m.start).split(" - ")
+                    if stamp.len() == 2 && stamp[0] != last {
+                        last = stamp[0].clone()
+                        v.text("date-$i","⌄   $last",t.normal)
+                    }
+                    let clock = if stamp.len() == 2 { stamp[1].clone() } else { "" }
+                    v.row_ix(i,ui.Box { style: if p.selected == i && wide { t.stripe } else { t.band } }) { mut v =>
+                        if wide { v.on_click(.Preview(i)) } else { v.on_click(.Open(i)) }
+                        v.text_box("title","$clock  ${m.title}",.Fill,.Hug,t.normal)
+                    }
+                }
+            }
+            v.row("actions",ui.Box { gap: 6.0 }) { mut v =>
+                v.button_styled("home","Voltar",t.btn,.Go(.Home))
+                v.button_styled("index","Reindexar",t.btn,.Run("reindex"))
+            }
+        }
+        if wide && p.selected < d.board.rows.len() {
+            v.col("right",ui.Box { h: .Fill, w: .Fill, gap: 8.0 }) { mut v =>
+                v.row("meta",ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    v.field("title","Título",p.title,ui.FieldSpec { style: t.field }) { move s => Event.NoteField(0,move s) }
+                    v.text("label","Cliente:",t.muted)
+                    v.field("client","Cliente",p.client,ui.FieldSpec { style: t.field, w: .Fixed(135.0) }) { move s => Event.NoteField(1,move s) }
+                    v.button_styled("save","Salvar",t.btn,.SaveTitle)
+                }
+                v.row("actions",ui.Box { gap: 6.0 }) { mut v =>
+                    v.button_styled("ask","Perguntar à reunião",t.primary,.Open(p.selected))
+                    v.button_styled("note","Abrir nota",t.btn,.Open(p.selected))
+                }
+                v.text("people","›   Presentes (${d.board.rows[p.selected].people}) — quem é cada voz, segundo a IA",t.accent)
+                v.field("search","buscar nesta nota...",p.search,ui.FieldSpec { style: t.field }) { move s => Event.NoteField(2,move s) }
+                v.scroll("note",ui.Box { h: .Fill, gap: 7.0, style: t.field }) { mut v =>
+                    let lines = d.content.lines()
+                    let term = std.text.lower(p.search)
+                    for i in 0..lines.len() {
+                        let line = lines[i].trim()
+                        if line.is_empty() || (!term.is_empty() && !std.text.lower(line).contains(term)) { continue }
+                        let title = line.starts_with("## ")
+                        let text = if title { line[3..line.len()].clone() } else { line.replace("**","") }
+                        v.text_box("line-$i",text,.Fill,.Hug,if title { t.deal } else { t.normal })
+                    }
+                    v.button_styled("transcript","Mostrar transcrição completa",t.gear,.ReadTranscript(p.selected))
+                }
+            }
+        }
+    }
+    v.key(.Escape,ui.Mods {},.Go(.Home))
+}

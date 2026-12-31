@@ -1,0 +1,15 @@
+Package {
+    name: "scriba_cli"
+    version: "@app_version@"
+    deps: [
+        Dep { name: "toml", source: .Blood },
+        Dep { name: "xml", source: .Blood },
+        Dep { name: "zip", source: .Blood },
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+    ]
+    ffi: Ffi {
+        symbols: ["sqlite3_*","scriba_*","_NSGetArgc","_NSGetArgv","_NSGetExecutablePath","realpath",
+            "dlopen","dlsym","IOPSCopyPowerSourcesInfo","IOPSGetProvidingPowerSourceType","CFRelease","CFStringGetCString","dlclose","AXIsProcessTrusted","AXUIElementCreateApplication","AXUIElementSetMessagingTimeout","AXUIElementCopyAttributeValue","CFStringCreateWithCString","CFGetTypeID","CFArrayGetTypeID","CFStringGetTypeID","CFArrayGetCount","CFArrayGetValueAtIndex","SecKeychainFindGenericPassword","SecKeychainItemFreeContent","sysctlbyname","@indirect","fflush"]
+        macos: Link { libs: ["sqlite3"], frameworks: ["ApplicationServices","Security","IOKit","CoreFoundation"] }
+    }
+}

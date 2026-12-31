@@ -1,0 +1,58 @@
+namespace scriba_cli
+
+fn object_field(data: [u8], key: str) -> str fails { DbError } {
+    let obj = std.json.Cursor.new(data)
+    let field = obj.field(key) catch { _ => return "{}" }
+    let raw = field.raw() catch { _ => fail .Query }
+    std.text.from_utf8_slice(raw) catch { _ => fail .Query }
+}
+
+// Keep the source WAVs until the user explicitly applies a retention policy.
+// Files are first encoded in a private staging directory on the same volume.
+fn archive_tracks(folder: str, ext: str) needs { Platform, Decoder, Library, std.sys.Fs, std.sys.Clock } fails { DbError } {
+    if (ext != "opus" && ext != "flac") || !valid_dir(folder) { fail .Query }
+    let path = std.path.join(folder,"meta.json")
+    let meta = read_object(path)?
+    if value(meta,"status") == "recording" { fail .Query }
+    let streams = object_field(meta,"streams")?
+    let engine = load_engine(app_dir())
+    if engine == 0 { fail .Query }
+    defer { let _ = Library.unload(engine) }
+    let encode = Platform.symbol(engine,c"scriba_codec_encode")
+    if encode == 0 { fail .Query }
+    let work = std.path.join(folder,".scriba-archive-${std.sys.Clock.now()}")
+    std.sys.Fs.create_dir(work) catch { _ => fail .Query }
+    defer { std.sys.Fs.remove_tree(work) catch { _ => () } }
+    let staged = Vec.new<str>()
+    for name in ["mic","loopback"] {
+        let src = std.path.join(folder,"$name.wav")
+        if !exists(src) { continue }
+        let st = std.sys.Fs.lstat(src) catch { _ => fail .Query }
+        if st.kind != .File { fail .Query }
+        let original = object_field(std.bytes.of_str(streams),name)?
+        let cur = value(std.bytes.of_str(original),"file")
+        if !cur.is_empty() && cur != "$name.wav" { fail .Query }
+        let dest = "$name.$ext"
+        if exists(std.path.join(folder,dest)) { fail .Query }
+        let frames = Decoder.encode(encode,terminated(src),terminated(std.path.join(work,dest)),if ext == "flac" { 1 } else { 0 })
+        let after = std.sys.Fs.lstat(src) catch { _ => fail .Query }
+        if frames == 0 || st != after { fail .Query }
+        let next = change_json(std.bytes.of_str(original),[quoted("file",dest),Property { key: "rate", raw: "16000" },
+            Property { key: "channels", raw: "1" }, Property { key: "audio_seconds", raw: std.json.encode(frames.to_f64()/16000.0) }])?
+        streams = change_json(std.bytes.of_str(streams),[Property { key: name.clone(), raw: next.trim() }])?
+        staged.push(dest)
+    }
+    if staged.is_empty() || read_object(path)? != meta { fail .Query }
+    let updated = change_json(meta,[Property { key: "streams", raw: streams.trim() },quoted("archive_format",ext)])?
+    let published = Vec.new<str>()
+    errdefer { for file in published.clone() { std.sys.Fs.remove(file) catch { _ => () } } }
+    for name in staged {
+        let out = std.path.join(folder,name)
+        if exists(out) { fail .Query }
+        std.sys.Fs.rename(std.path.join(work,name),out) catch { _ => fail .Query }
+        published.push(out)
+    }
+    if read_object(path)? != meta { fail .Query }
+    save_previous(path)?
+    store_text(path,updated)?
+}

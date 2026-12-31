@@ -1,0 +1,14 @@
+namespace scriba_cli
+
+extern service Library {
+    fn unload(h: u64) -> i32 = "dlclose"
+}
+
+fn open_verified(dir: str) -> (u64,Verified) needs { Library, Platform, std.sys.Fs } fails { SpeechError } {
+    if !std.path.is_abs_in(.Posix,dir) { fail .Model }
+    let file = std.path.join(dir,"libtinyasr.dylib")
+    let package = checked_package(dir) catch { _ => fail .Model }
+    let lib = Platform.load(terminated(file),6)
+    if lib == 0 { fail .Engine }
+    (lib,move package)
+}

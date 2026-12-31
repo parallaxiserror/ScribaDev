@@ -1,0 +1,156 @@
+namespace scriba_cli
+
+fn decode_session(b: Backend, opt: Speech, folder: str, meta: [u8], gpu: bool) -> Timeline
+    needs { Secrets, std.sys.Process, std.sys.Clock, Decoder, Platform, Tiny, Library, std.sys.Env, std.Unsafe, std.sys.Fs, std.os.Libc } fails { SpeechError } {
+    let m = if opt.compact { load_tiny(opt,b.cores)? } else { Compact {} }
+    defer { close_tiny(m) }
+    let model = if opt.compact || opt.cloud { 0u64 } else { Decoder.open(b.open,terminated(opt.model),if gpu { 1 } else { 0 }) }
+    if !opt.compact && !opt.cloud && model == 0 { fail .Infer }
+    defer { if model != 0 { Decoder.close(b.close,model) } }
+    let obj = std.json.Cursor.new(meta)
+    let out = Timeline { duration: obj.f64_or("duration_seconds",0.0) catch { _ => 0.0 } }
+    let found = false
+    for name in ["mic","loopback"] {
+        let file = "$name.wav"
+        let offset: f64 = 0.0
+        if (try obj.field("streams")) is .Ok(streams) {
+            if (try streams.field(name)) is .Ok(stream) {
+                file = stream.str_or("file",file) catch { _ => fail .Audio }
+                offset = stream.f64_or("offset_seconds",0.0) catch { _ => fail .Audio }
+            }
+        }
+        if file.contains("/") || file.contains("\\") || file.contains(":") || file.contains("\u{0}") { fail .Audio }
+        let lower = std.text.lower(file)
+        if !lower.ends_with(".wav") && !lower.ends_with(".flac") && !lower.ends_with(".opus") { fail .Audio }
+        let path = std.path.join(folder,file)
+        if !exists(path) { continue }
+        found = true
+        decode_track(b,m,model,opt,path,if name == "mic" { "Eu" } else { "Participantes" },offset,mut out)?
+    }
+    if !found { fail .Audio }
+    if out.turns.is_empty() { fail .Empty }
+    out
+}
+
+fn note_markdown(meta: [u8], timeline: Timeline) -> str {
+    let title = simple(value(meta,"title"))
+    let client = simple(value(meta,"client"))
+    let when = value(meta,"started_at")
+    let end = value(meta,"ended_at")
+    let minutes = timeline.duration.to_i64()/60
+    let line = when[0..when.floor_char_boundary(std.num.min(16,when.len()))].clone().replace("T"," ")
+    if minutes != 0 { line.push(" · $minutes min") }
+    if !client.is_empty() { line.push(" · Cliente: $client") }
+    let out = "---\ntitulo: $title\ncliente: $client\ndata: $when\nfim: $end\nduracao_minutos: $minutes\norigem: scriba\n"
+    if std.json.Cursor.new(meta).bool_or("test",false) catch { _ => false } { out.push("teste: sim\n") }
+    let label = value(meta,"whisper_model")
+    let device = value(meta,"whisper_device")
+    out.push("whisper: $label ($device)\n---\n\n# $title\n\n*$line*\n\n---\n\n## Transcrição completa\n")
+    for t in timeline.turns {
+        let seconds = std.num.max(0,t.start.to_i64())
+        let stamp = "${two(seconds/3600)}:${two(seconds/60%60)}:${two(seconds%60)}"
+        out.push("\n**[$stamp] ${t.speaker}:** ${t.text}\n")
+    }
+    out
+}
+
+fn save_transcript(folder: str, opt: Speech, device: str, fallback: str, timeline: Timeline) -> str needs { std.sys.Fs } fails { DbError } {
+    let path = std.path.join(folder,"meta.json")
+    let meta = read_object(path)?
+    let title = value(meta,"title")
+    if title.is_empty() { title = value(meta,"meeting_title") }
+    if title.is_empty() {
+        let name = std.path.file_name(folder) catch { _ => "" }
+        title = "Reunião $name"
+    }
+    let model = std.path.file_name(opt.model) catch { _ => fail .Query }
+    if model.starts_with("ggml-") { model = model[5..model.len()].clone() }
+    if model.ends_with(".bin") { model = model[0..model.len()-4].clone() }
+    if opt.compact { model = "tinyasr" }
+    if opt.cloud { model = opt.model.clone() }
+    let data = change_json(meta,[
+        quoted("title",title), quoted("asr_engine",if opt.cloud { "cloud" } else if opt.compact { "tinyasr" } else { "whisper.cpp" }), quoted("whisper_model",model),
+        quoted("whisper_device",device),quoted("whisper_device_requested",opt.device),
+        Property { key: "whisper_fallback", raw: if fallback.is_empty() { "" } else { std.json.encode(fallback) } },
+        Property { key: "asr_languages", raw: if opt.compact { std.json.encode(timeline.languages) } else { "" } },
+        Property { key: "duration_seconds", raw: std.json.encode(timeline.duration) },
+        Property { key: "whisper_vad", raw: std.json.encode(opt.compact || !opt.vad.is_empty()) },
+        Property { key: "diarization_error", raw: if timeline.voice_error { std.json.encode("Falha no motor de diarização.") } else { "" } },
+        Property { key: "diarization_deferred", raw: if timeline.deferred { std.json.encode("battery") } else { "" } },
+        quoted("status","transcribed")
+    ])?
+    let done = change_json(std.bytes.of_str(data),[quoted("status","done")])?
+    let note = std.path.join(folder,"notas.md")
+    let json = std.path.join(folder,"transcript.json")
+    if !timeline.voices.is_empty() {
+        let voices = std.path.join(folder,"voices.json")
+        save_previous(voices)?
+        store_text(voices,timeline.voices)?
+    }
+    save_previous(note)?
+    save_previous(json)?
+    store_text(json,std.json.encode(timeline.turns))?
+    store_text(path,data)?
+    store_text(note,note_markdown(std.bytes.of_str(data),timeline))?
+    store_text(path,done)?
+    note
+}
+
+fn transcribe(args: Vec<str>) -> str needs { Secrets, std.sys.Process, std.sys.Clock, Voices, Power, Platform, Decoder, Tiny, Library, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.FsSys, std.os.Libc } fails { SpeechError } {
+    if args.len() < 2 || args[1].is_empty() { fail .Usage }
+    let folder = clean_folder(args[1])
+    if !valid_dir(folder) { fail .Audio }
+    let meta = read_object(std.path.join(folder,"meta.json")) catch { _ => fail .Read }
+    if value(meta,"status") == "recording" { fail .Busy }
+    let opt = speech_settings(args)?
+    if opt.model.is_empty() { fail .Model }
+    if opt.voices.count == 0 {
+        let object = std.json.Cursor.new(meta)
+        let count = object.i64_or("num_speakers",0) catch { _ => 0 }
+        if count == 0 { count = object.i64_or("speakers",0) catch { _ => 0 } }
+        opt.voices.count = std.num.clamp(count,0,999).to_i32()
+    }
+    let deferred = opt.voices.enabled && opt.voices.only_ac && on_battery()
+    if deferred { opt.voices.enabled = false }
+    let b = backend()?
+    defer { let _ = Library.unload(b.lib) }
+    let gpu = !opt.cloud && !opt.compact && b.available != "cpu" && (opt.device == "auto" || opt.device == b.available)
+    let device = if opt.cloud { "cloud" } else if gpu { b.available.clone() } else { "cpu" }
+    let fallback = ""
+    let timeline = decode_session(b,opt,folder,meta,gpu) catch { e => {
+        if !gpu || !(e is .Infer) { fail e }
+        device = "cpu"
+        fallback = "inference"
+        decode_session(b,opt,folder,meta,false)?
+    } }
+    timeline.deferred = deferred
+    if !timeline.remote.is_empty() {
+        let samples = std.mem.replace(mut timeline.remote,Vec.new<f32>())
+        let offset = timeline.offset
+        diarize(opt.voices,offset,samples,mut timeline) catch { _ => timeline.voice_error = true }
+    }
+    merge_turns(mut timeline)
+    if opt.fix && !opt.prompt.is_empty() {
+        let vocab = vocabulary(opt.prompt)
+        for i in 0..timeline.turns.len() {
+            let text = fix_text(vocab,timeline.turns[i].text)
+            timeline.turns[i].text = text
+        }
+    }
+    save_transcript(folder,opt,device,fallback,timeline) catch { _ => fail .Save }
+}
+
+fn speech_error(e: SpeechError) -> str {
+    match e {
+        .Model => "Modelo ausente ou inválido. Verifique os pesos e a integridade do plugin selecionado."
+        .Busy => "A gravação ainda está em andamento."
+        .Engine => "Motor Whisper ausente ou incompatível."
+        .Audio => "Áudio inválido. Verifique WAV PCM16, FLAC ou Opus e os codecs instalados."
+        .Infer => "Falha de inferência. Verifique modelo e idioma."
+        .Read => "Falha ao abrir a reunião."
+        .Save => "Falha ao gravar os arquivos da reunião."
+        .Config => "Este perfil exige configurações ainda indisponíveis no desktop Blood."
+        .Empty => "Nenhuma fala detectada no áudio."
+        .Usage => "uso: scribadev transcribe PASTA [--model MODELO] [--cpu] [--language IDIOMA] [--no-vad]"
+    }
+}

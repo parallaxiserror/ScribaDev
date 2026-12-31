@@ -1,0 +1,185 @@
+namespace scriba_cli
+
+extern service Audio {
+    @indirect fn sessions(fnptr: u64) -> u64
+    @indirect fn inputs(fnptr: u64, output: i32) -> u64
+    @indirect fn release(fnptr: u64, list: u64)
+    @indirect fn name(fnptr: u64, list: u64, index: i32, id: i32, @ptr mut buf: [u8], cap: i32, mut preferred: i32) -> i32
+    @indirect fn start(fnptr: u64, list: u64, index: i32, @ptr path: [u8], output: i32, mut rate: i32, mut channels: i32) -> u64
+    @indirect fn active(fnptr: u64, handle: u64) -> i32
+    @indirect fn stop(fnptr: u64, handle: u64) -> i64
+}
+
+@derive(Copy)
+struct Driver { lib: u64, inputs: u64, release: u64, name: u64, start: u64, active: u64, stop: u64 }
+
+fn driver() -> Driver needs { Platform, Library } fails { DbError } {
+    let lib = load_engine(app_dir())
+    if lib == 0 { fail .Query }
+    errdefer { let _ = Library.unload(lib) }
+    let inputs = Platform.symbol(lib,c"scriba_inputs")
+    let release = Platform.symbol(lib,c"scriba_inputs_free")
+    let name = Platform.symbol(lib,c"scriba_input_name")
+    let start = Platform.symbol(lib,c"scriba_input_start")
+    let active = Platform.symbol(lib,c"scriba_input_active")
+    let stop = Platform.symbol(lib,c"scriba_input_stop")
+    if inputs == 0 || release == 0 || name == 0 || start == 0 || active == 0 || stop == 0 { fail .Query }
+    Driver { lib, inputs, release, name, start, active, stop }
+}
+
+@derive(std.Json)
+struct StreamInfo {
+    file: str
+    device: str
+    rate: i32
+    channels: i32
+    offset_seconds: f64
+    audio_seconds: f64 = 0.0
+}
+
+struct Input { handle: u64, info: StreamInfo }
+struct Session { driver: Driver, folder: str, start: u64, stamp: str, mic: Input, loopback: Input }
+struct Endpoint { name: str, id: str, preferred: bool }
+
+fn endpoints(a: Driver, list: u64) -> Vec<Endpoint> needs { Audio } fails { DbError } {
+    if list == 0 { fail .Query }
+    let items = Vec.new<Endpoint>()
+    let buf = Vec.filled<u8>(8192,0)
+    loop {
+        let preferred: i32 = 0
+        let i = items.len().to_i32()
+        let n = Audio.name(a.name,list,i,0,mut buf,8192,mut preferred)
+        if n == 0 { break }
+        if n < 0 || n > 8192 { fail .Query }
+        let name = std.text.from_utf8_slice(buf[0..(n-1).to_u64()]) catch { _ => fail .Query }
+        let m = Audio.name(a.name,list,i,1,mut buf,8192,mut preferred)
+        if m <= 0 || m > 8192 { fail .Query }
+        let id = std.text.from_utf8_slice(buf[0..(m-1).to_u64()]) catch { _ => fail .Query }
+        items.push(Endpoint { name, id, preferred: preferred != 0 })
+    }
+    items
+}
+
+fn devices() -> str needs { Platform, Audio, Library } fails { DbError } {
+    let a = driver()?
+    defer { let _ = Library.unload(a.lib) }
+    let lines = Vec.new<str>()
+    for side in 0..2i32 {
+        let list = Audio.inputs(a.inputs,side)
+        defer { Audio.release(a.release,list) }
+        for item in endpoints(a,list)? {
+            let suffix = if side == 1 && flavor() == .Posix { " [Loopback]" } else { "" }
+            lines.push("${item.name}$suffix")
+        }
+    }
+    std.text.join(lines,"\n")
+}
+
+fn select_device(items: Vec<Endpoint>, query: str) -> Option<u64> {
+    let request = std.text.lower(query.trim())
+    if request.ends_with(" [loopback]") { request = request[0..request.len()-11].clone() }
+    for i in 0..items.len() {
+        if request.is_empty() {
+            if items[i].preferred { return .Some(i) }
+        } else if query == items[i].id || std.text.lower(items[i].name).contains(request) { return .Some(i) }
+    }
+    .None
+}
+
+fn elapsed(t: u64) -> f64 needs { std.sys.Clock } {
+    (std.sys.Clock.now()-t).to_f64()/1000000000.0
+}
+
+fn begin_input(a: Driver, folder: str, request: str, output: i32, t: u64) -> Input needs { std.sys.Clock, Audio } fails { DbError } {
+    let file = if output == 0 { "mic.wav" } else { "loopback.wav" }
+    let list = Audio.inputs(a.inputs,output)
+    defer { Audio.release(a.release,list) }
+    let items = endpoints(a,list)?
+    let .Some(i) = select_device(items,request) else { fail .Query }
+    let path = std.path.join(folder,file)
+    let rate: i32 = 0
+    let channels: i32 = 0
+    let offset = elapsed(t)
+    let handle = Audio.start(a.start,list,i.to_i32(),terminated(path),output,mut rate,mut channels)
+    if handle == 0 { fail .Query }
+    Input { handle, info: StreamInfo { file, device: items[i].name.clone(), rate, channels, offset_seconds: offset } }
+}
+
+fn publish_session(s: Session, end: str, duration: f64, interrupted: bool) needs { std.sys.Fs } fails { DbError } {
+    let path = std.path.join(s.folder,"meta.json")
+    let meta = if exists(path) { read_object(path)? } else { std.bytes.of_str("{}") }
+    let props: Vec<Property> = [
+        quoted("started_at",s.stamp),quoted("status",if end.is_empty() { "recording" } else { "recorded" }),
+        Property { key: "streams", raw: "{\"mic\":${std.json.encode(s.mic.info)},\"loopback\":${std.json.encode(s.loopback.info)}}" }
+    ]
+    if !end.is_empty() {
+        props.push(quoted("ended_at",end))
+        props.push(Property { key: "duration_seconds", raw: std.json.encode(duration) })
+    }
+    if interrupted { props.push(Property { key: "interrupted", raw: "true" }) }
+    store_text(path,change_json(meta,props)?)?
+}
+
+fn start_session() -> Session needs { Platform, Audio, Library, std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Clock } fails { DbError } {
+    let a = driver()?
+    errdefer { let _ = Library.unload(a.lib) }
+    let cfg = config(profile())?
+    let root = recordings(profile(),cfg)?
+    if !std.path.is_abs_in(flavor(),root) { fail .Query }
+    let mic_name = ""
+    let loop_name = ""
+    if cfg.get_table("audio") is .Some(table) {
+        mic_name = table.get_str("mic_device") ?? ""
+        loop_name = table.get_str("loopback_device") ?? ""
+    }
+    std.sys.Fs.make_dir_all(root) catch { _ => fail .Query }
+    let stamp = local_now()?
+    let base = std.path.join(root,stamp.replace("T","_").replace(":","-"))
+    let folder = base.clone()
+    let k: u64 = 2
+    while exists(folder) {
+        folder = "${base}_$k"
+        k += 1
+    }
+    std.sys.Fs.create_dir(folder) catch { _ => fail .Query }
+    let start = std.sys.Clock.now()
+    let mic = begin_input(a,folder,mic_name,0,start)?
+    let loopback = begin_input(a,folder,loop_name,1,start) catch { _ => {
+        let _ = Audio.stop(a.stop,mic.handle)
+        fail .Query
+    } }
+    let session = Session { driver: a, folder, start, stamp, mic, loopback }
+    publish_session(session,"",0.0,false) catch { _ => {
+        let _ = Audio.stop(a.stop,session.mic.handle)
+        let _ = Audio.stop(a.stop,session.loopback.handle)
+        fail .Query
+    } }
+    session
+}
+
+fn active_session(s: Session) -> bool needs { Audio } {
+    Audio.active(s.driver.active,s.mic.handle) != 0 && Audio.active(s.driver.active,s.loopback.handle) != 0
+}
+
+fn finish_session(move s: Session) -> str needs { Audio, Library, std.sys.Clock, std.sys.Fs } fails { DbError } {
+    defer { let _ = Library.unload(s.driver.lib) }
+    let duration = elapsed(s.start)
+    let interrupted = !active_session(s)
+    let n = Audio.stop(s.driver.stop,s.mic.handle)
+    let m = Audio.stop(s.driver.stop,s.loopback.handle)
+    let failed = interrupted || n < 0 || m < 0
+    s.mic.info.audio_seconds = std.num.max(n,0).to_f64()/s.mic.info.rate.to_f64()
+    s.loopback.info.audio_seconds = std.num.max(m,0).to_f64()/s.loopback.info.rate.to_f64()
+    publish_session(s,local_now()?,duration,failed)?
+    if failed { fail .Query }
+    s.folder
+}
+
+test "endpoint preference, explicit device, macOS suffix and missing input" {
+    let inputs: Vec<Endpoint> = [Endpoint { name: "USB Mic", id: "1", preferred: false },
+        Endpoint { name: "Saída", id: "2", preferred: true }]
+    assert select_device(inputs,"") == .Some(1)
+    assert select_device(inputs,"usb") == .Some(0)
+    assert select_device(inputs,"Saída [Loopback]") == .Some(1)
+    assert select_device(inputs,"absent") == .None
+}

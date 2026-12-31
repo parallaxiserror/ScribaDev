@@ -5,3 +5,5 @@
 native/vendor/** linguist-vendored
 tools/native-macos.sh text eol=lf
 installer/macos/build-native.sh text eol=lf
+tools/package-blood.sh text eol=lf
+tools/bench-blood-macos.sh text eol=lf

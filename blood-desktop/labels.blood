@@ -1,0 +1,222 @@
+namespace scriba_cli
+
+struct Label {
+    old: str
+    current: str
+    confirmed: bool
+    removed: bool = false
+    raw: str
+}
+struct Roster { source: Vec<u8> = [], rows: Vec<Label> = [] }
+
+fn roster(folder: str) -> Roster needs { std.sys.Fs } fails { DbError } {
+    let original = read_object(std.path.join(folder,"voices.json"))?
+    let obj = std.json.Cursor.new(original)
+    let rows = Vec.new<Label>()
+    loop {
+        let .Some(f) = obj.next_field() catch { _ => fail .Query } else { break }
+        let key = f.key_str() catch { _ => fail .Query }
+        if key.trim().is_empty() { fail .Query }
+        let bytes = f.value.raw() catch { _ => fail .Query }
+        let raw = std.text.from_utf8_slice(bytes) catch { _ => fail .Query }
+        let confirmed = f.value.bool_or("labeled",false) catch { _ => false }
+        rows.push(Label { old: key.clone(), current: if key.starts_with("Participante ") { "" } else { key.clone() }, confirmed, raw })
+    }
+    Roster { source: original, rows }
+}
+
+fn renamed(text: str, rows: Vec<Label>) -> str {
+    let out = ""
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let found = rows.len()
+        let n: u64 = 0
+        if i == 0 || (!word_byte(text.byte(i-1)) && !(text.byte(i-1) >= 65 && text.byte(i-1) <= 90)) {
+            for j in 0..rows.len() {
+                let r = rows[j]
+                if !r.confirmed || r.removed || r.old.len() <= n || i+r.old.len() > text.len() { continue }
+                let end = i+r.old.len()
+                if end < text.len() && (word_byte(text.byte(end)) || (text.byte(end) >= 65 && text.byte(end) <= 90)) { continue }
+                if text[i..end] == r.old { n = r.old.len()
+                    found = j
+                }
+            }
+        }
+        if found == rows.len() { i += 1
+            continue
+        }
+        out.push(text[start..i])
+        out.push(rows[found].current.trim())
+        i += n
+        start = i
+    }
+    out.push(text[start..text.len()])
+    out
+}
+
+fn label_markdown(markdown: str, rows: Vec<Label>) -> str {
+    let lines = Vec.new<str>()
+    let people = false
+    for line in markdown.split("\n") {
+        let heading = std.text.lower(line.trim())
+        if heading.starts_with("## ") || heading.starts_with("# ") { people = heading.starts_with("## participantes") }
+        if heading.starts_with("### mencionad") || heading.starts_with("**mencionad") { people = false }
+        let drop = false
+        if people {
+            for row in rows {
+                if !row.removed { continue }
+                for mark in ["-","*"] {
+                    if line.trim().starts_with("$mark **${row.old}**") || line.trim().starts_with("$mark **${row.old} (") { drop = true }
+                }
+            }
+        }
+        if !drop { lines.push(line.clone()) }
+    }
+    renamed(std.text.join(lines,"\n"),rows)
+}
+
+fn learn_voice(mut people: Vec<str>, name: str, raw: str, date: str) fails { DbError } {
+    let data = std.bytes.of_str(raw)
+    let text = object_field(data,"embedding")?
+    let sample = std.json.decode<Vec<f32>>(text) catch { _ => fail .Query }
+    if sample.is_empty() { return }
+    if sample.len() > 8192 { fail .Query }
+    let n: i32 = 0
+    let person = "{}"
+    let j = people.len()
+    for i in 0..people.len() {
+        let bytes = std.bytes.of_str(people[i])
+        if std.text.lower(value(bytes,"name").trim()) != std.text.lower(name) { continue }
+        j = i
+        person = people[i].clone()
+        n = std.num.clamp(std.json.Cursor.new(bytes).i64_or("n",1) catch { _ => 1 },1,2147483646).to_i32()
+        let vector = std.json.decode<Vec<f32>>(object_field(bytes,"embedding")?) catch { _ => fail .Query }
+        if vector.len() == sample.len() {
+            let merged = Vec.filled<f32>(sample.len(),0.0)
+            if !scriba.combine(vector,n,sample,1,mut merged) { fail .Query }
+            sample = move merged
+        }
+        break
+    }
+    let entry = change_json(std.bytes.of_str(person),[quoted("name",name),quoted("updated",date),
+        Property { key: "n", raw: "${n+1}" },Property { key: "embedding", raw: std.json.encode(sample) }])?
+    if j < people.len() { people[j] = entry } else { people.push(entry) }
+}
+
+fn members(path: str) -> Vec<str> needs { std.sys.Fs } fails { DbError } {
+    let rows = Vec.new<str>()
+    if !exists(path) { return rows }
+    let bytes = std.sys.Fs.read(path) catch { _ => fail .Query }
+    let cursor = std.json.Cursor.new(bytes)
+    loop {
+        let .Some(row) = cursor.next_elem() catch { _ => fail .Query } else { break }
+        let raw = row.raw() catch { _ => fail .Query }
+        rows.push(std.text.from_utf8_slice(raw) catch { _ => fail .Query })
+    }
+    if !cursor.at_end() { fail .Query }
+    rows
+}
+
+struct EditFile { path: str, text: str }
+fn commit_files(files: Vec<EditFile>) needs { std.sys.Fs } fails { DbError } {
+    let saved = Vec.new<bool>()
+    for entry in files {
+        saved.push(exists(entry.path))
+        save_previous(entry.path)?
+    }
+    for i in 0..files.len() {
+        store_text(files[i].path,files[i].text) catch { _ => {
+            for k in 0..i {
+                let path = files[k].path
+                if saved[k] {
+                    let backup = std.sys.Fs.read("$path.bak") catch { _ => continue }
+                    store_file(path,backup) catch { _ => () }
+                } else { std.sys.Fs.remove(path) catch { _ => () } }
+            }
+            fail .Query
+        } }
+    }
+}
+
+fn apply_labels(folder: str, labels: Roster) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { DbError } {
+    let store = std.path.join(profile(),"speakers.json")
+    let path = std.path.join(folder,"voices.json")
+    let .Some(lock) = std.sys.Fs.try_lock_path(std.path.join(folder,"meta.json")) catch { _ => fail .Query } else { fail .Query }
+    defer { lock.release() }
+    let .Some(db) = std.sys.Fs.try_lock_path(store) catch { _ => fail .Query } else { fail .Query }
+    defer { db.release() }
+    if read_object(path)? != labels.source || exists(std.path.join(folder,".lock")) { fail .Query }
+    let people = members(store)?
+    let fields = Vec.new<Property>()
+    let used = Vec.new<str>()
+    let trained = false
+    for row in labels.rows {
+        if row.removed { continue }
+        let name = if row.confirmed { row.current.trim() } else { row.old.clone() }
+        if name.is_empty() || name.contains("\n") || name.contains("\r") || name.contains("\u{0}") || used.contains(std.text.lower(name)) { fail .Query }
+        used.push(std.text.lower(name))
+        let raw = row.raw.clone()
+        if row.confirmed {
+            let labeled = std.json.Cursor.new(std.bytes.of_str(raw)).bool_or("labeled",false) catch { _ => false }
+            if !labeled || name != row.old {
+                learn_voice(mut people,name,raw,local_now()?)?
+                trained = true
+            }
+            raw = change_json(std.bytes.of_str(raw),[Property { key: "auto", raw: "false" },Property { key: "labeled", raw: "true" }])?
+        }
+        fields.push(Property { key: name, raw: raw.trim() })
+    }
+    let files = Vec.new<EditFile>()
+    for file in ["notas.md","resumo.md"] {
+        let md = std.path.join(folder,file)
+        if !exists(md) { continue }
+        let current = std.sys.Fs.read_text(md) catch { _ => fail .Query }
+        files.push(EditFile { path: md, text: label_markdown(current,labels.rows) })
+    }
+    let transcript = std.path.join(folder,"transcript.json")
+    if exists(transcript) {
+        let turns = members(transcript)?
+        for i in 0..turns.len() {
+            let bytes = std.bytes.of_str(turns[i])
+            let who = value(bytes,"speaker")
+            for row in labels.rows {
+                if row.confirmed && !row.removed && row.old == who {
+                    turns[i] = change_json(bytes,[quoted("speaker",row.current.trim())])?
+                    break
+                }
+            }
+        }
+        files.push(EditFile { path: transcript, text: "[${std.text.join(turns,",")}]\n" })
+    }
+    if trained { files.push(EditFile { path: store, text: "[${std.text.join(people,",")}]\n" }) }
+    files.push(EditFile { path, text: change_json(std.bytes.of_str("{}"),fields)? })
+    commit_files(files)?
+}
+
+fn voice_editor(d: Desk, mut v: ui.View<Event>, t: Ink) {
+    v.text_box("help","Confirme apenas os nomes que reconhece. As vozes confirmadas serão aprendidas e a nota será corrigida.",.Fill,.Hug,t.muted)
+    v.scroll("people",ui.Box { h: .Fill, gap: 7.0 }) { mut v =>
+        for i in 0..d.roster.rows.len() {
+            let row = d.roster.rows[i]
+            v.row_ix(i,ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                v.text_box("name",row.old,.Fixed(115.0),.Hug,t.h)
+                if !row.removed {
+                    v.field("person","Nome desta pessoa",row.current,ui.FieldSpec { style: t.field }) { move name => Event.Rename(i,move name) }
+                    v.button_styled("confirm",if row.confirmed { "✓ Confirmado" } else { "Confirmar" },t.btn,.Confirm(i))
+                }
+                v.button_styled("remove",if row.removed { "Desfazer" } else { "×" },t.btn,.Remove(i))
+            }
+        }
+    }
+    v.button_styled("save","Salvar",t.primary,.Labels)
+}
+
+test "rename two voices simultaneously and keep the words of removed participants" {
+    let rows: Vec<Label> = [Label { old: "Ana", current: "Lia", confirmed: true, raw: "" },
+        Label { old: "Lia", current: "Ana", confirmed: true, raw: "" },
+        Label { old: "João", current: "", confirmed: false, removed: true, raw: "" }]
+    assert renamed("Ana Lia Anita Álvaro Joana",rows) == "Lia Ana Anita Álvaro Joana"
+    let note = "## Participantes\n- **João**\n## Transcrição completa\nJoão falou"
+    assert label_markdown(note,rows) == "## Participantes\n## Transcrição completa\nJoão falou"
+}

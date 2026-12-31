@@ -1,0 +1,94 @@
+namespace scriba_cli
+
+// Same Portuguese FLEURS cohort as the reference desktop.
+// https://dkaraush.github.io/tinyasr/benchmark.html
+// SHA-256 values from the LFS pointers at huggingface.co/ggerganov/whisper.cpp.
+struct Choice { mib: i32, wer: i32, id: str, title: str, size: str, scores: str, sha: str = "" }
+
+fn catalog() -> Vec<Choice> {
+    [Choice { mib: 37, wer: 653, id: "tinyasr", title: "TinyASR", size: if flavor() == .Windows { "37 MiB" } else { "39 MiB" }, scores: "6,53%  /  2,23%" },
+     Choice { mib: 75, wer: 2423, id: "tiny", title: "Whisper Tiny", size: "75 MiB", scores: "24,23%  /  8,65%", sha: "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21" },
+     Choice { mib: 142, wer: 1242, id: "base", title: "Whisper Base", size: "142 MiB", scores: "12,42%  /  4,08%", sha: "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe" },
+     Choice { mib: 466, wer: 731, id: "small", title: "Whisper Small", size: "466 MiB", scores: "7,31%  /  2,79%", sha: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b" },
+     Choice { mib: 1536, wer: -1, id: "medium", title: "Whisper Medium", size: "1,5 GiB", scores: "Sem dados comparáveis", sha: "6c14d5adee5f86394037b4e4e8b59f1673b6cee10e3cf0b11bbdbee79c156208" },
+     Choice { mib: 2970, wer: 336, id: "large-v3", title: "Whisper Large v3", size: "2,9 GiB", scores: "3,36%  /  1,23%", sha: "64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2" },
+     Choice { mib: 1549, wer: 367, id: "large-v3-turbo", title: "Whisper Large v3 Turbo", size: "1,5 GiB", scores: "3,67%  /  1,35%", sha: "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69" }]
+}
+
+fn model_digest(id: str) -> str {
+    for item in catalog() { if item.id == id { return item.sha.clone() } }
+    ""
+}
+
+fn verify_weights(path: str, sha: str) -> bool needs { std.sys.Fs } {
+    if sha.is_empty() { return false }
+    let st = std.sys.Fs.lstat(path) catch { _ => return false }
+    if st.kind != .File || st.len < 4 || st.len > 3400000000 { return false }
+    let fd = std.sys.Fs.open(path,.Read) catch { _ => return false }
+    defer { std.sys.Fs.close(move fd) catch { _ => () } }
+    let digest = std.crypto.Sha256.new()
+    let pos: u64 = 0
+    while pos < st.len {
+        let length = std.num.min(st.len-pos,4194304)
+        let bytes = std.sys.Fs.read_exact_at(fd,pos,length) catch { _ => return false }
+        digest.update(bytes)
+        pos += length
+    }
+    let end = std.sys.Fs.lstat(path) catch { _ => return false }
+    st == end && std.enc.hex_32(digest.finish()) == sha
+}
+
+fn install_whisper(id: str, local: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { DbError } {
+    let sha = model_digest(id)
+    let dir = std.path.join(profile(),"models")
+    if sha.is_empty() || !std.path.is_abs_in(flavor(),dir) { fail .Query }
+    let name = "ggml-$id.bin"
+    let path = std.path.join(dir,name)
+    if exists(path) {
+        if !verify_weights(path,sha) { fail .Query }
+        return path
+    }
+    std.sys.Fs.make_dir_all(dir) catch { _ => fail .Query }
+    let stage = std.path.join(dir,"download-${std.sys.Clock.now()}")
+    std.sys.Fs.create_dir(stage) catch { _ => fail .Query }
+    defer { std.sys.Fs.remove_tree(stage) catch { _ => () } }
+    let temp = std.path.join(stage,name)
+    if local.is_empty() {
+        let curl = if flavor() == .Windows { std.path.join(std.sys.Env.var_non_empty("SystemRoot") ?? "C:/Windows","System32/curl.exe") } else { "/usr/bin/curl" }
+        if !std.path.is_abs_in(flavor(),curl) { fail .Query }
+        let cmd = std.sys.command(curl)
+        cmd.args = ["--disable","--fail","--silent","--location","--proto","=https","--proto-redir","=https",
+            "--connect-timeout","20","--max-time","3600","--max-filesize","3400000000","--output",temp.clone(),
+            "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$name"]
+        cmd.timeout_ns = 3610000000000
+        let result = std.sys.run_bytes(cmd,4096) catch { _ => fail .Query }
+        if result.status != (.Code { code: 0 }) || result.truncated || result.timed_out { fail .Query }
+    } else {
+        let source = std.path.join(local,name)
+        let fd = std.sys.Fs.open(source,.Read) catch { _ => fail .Query }
+        defer { std.sys.Fs.close(move fd) catch { _ => () } }
+        let st = std.sys.Fs.lstat(source) catch { _ => fail .Query }
+        if st.kind != .File || st.len > 3400000000 { fail .Query }
+        let out = std.sys.Fs.open(temp,.ReadWriteCreateNew) catch { _ => fail .Query }
+        defer { std.sys.Fs.close(move out) catch { _ => () } }
+        let pos: u64 = 0
+        while pos < st.len {
+            let n = std.num.min(st.len-pos,4194304)
+            let part = std.sys.Fs.read_exact_at(fd,pos,n) catch { _ => fail .Query }
+            std.sys.Fs.write_all(out,part) catch { _ => fail .Query }
+            pos += n
+        }
+    }
+    if !verify_weights(temp,sha) || exists(path) { fail .Query }
+    std.sys.Fs.rename(temp,path) catch { _ => fail .Query }
+    path
+}
+
+test "seven models, no invented scores and no path escaping" {
+    assert catalog().len() == 7
+    assert catalog()[4].scores == "Sem dados comparáveis"
+    assert model_digest("../tiny").is_empty()
+    for choice in catalog() {
+        if choice.id != "tinyasr" { assert choice.sha.len() == 64 }
+    }
+}

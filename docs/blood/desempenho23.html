@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ScribaDev · Desempenho da r9</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--bg:#11171b;--dim:#b3c0c6;--border:#38464c;--text:#f5f6f6}
+body{background:var(--bg);color:var(--text);max-width:1100px;margin:0 auto;padding:48px 5%;font:15px/1.55 system-ui,sans-serif}
+h1{font-size:clamp(29px,4vw,50px);letter-spacing:-.045em;font-weight:620;line-height:1.1;margin:14px 0}
+h2{font-size:21px;letter-spacing:-.025em;margin:0}p{max-width:82ch;color:var(--dim)}
+small{color:#89d5bf;letter-spacing:.1em;font-weight:700}
+.controls,nav,.key,.top,.stats{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.controls,.top{justify-content:space-between}
+.controls{border-block:1px solid var(--border);margin:30px 0 18px;padding:16px 0}
+button,select{border:1px solid var(--border);background:#1c282e;color:var(--text);padding:9px 13px;border-radius:6px;font:inherit;cursor:pointer}
+button[aria-pressed=true]{color:#112927;background:#9ce6d2;border-color:#9ce6d2;font-weight:600}
+button:hover,select:hover{border-color:#9ce6d2}
+.key{gap:24px;font-size:14px}.key i{display:inline-block;width:11px;height:11px;border-radius:2px;margin-right:6px}
+section{margin:28px 0;padding:22px 0 0;border-top:1px solid var(--border)}
+.top span{font-variant-numeric:tabular-nums;color:#a9dccd}.top span.slower{color:#ffbc99}
+.line{display:grid;align-items:center;grid-template-columns:120px 1fr 110px;gap:12px;margin:12px 0;font-variant-numeric:tabular-nums}
+.line div{height:12px;background:#233037;border-radius:3px}
+.line i{display:block;height:100%;border-radius:3px}
+.line b{text-align:right;font-weight:550}
+details{color:var(--dim);font-size:13px}summary{cursor:pointer}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}td,th{padding:5px;text-align:right}th:first-child,td:first-child{text-align:left}th{border-bottom:1px solid var(--border)}
+footer{border-top:1px solid var(--border);padding-top:20px;margin-top:32px}
+@media(max-width:560px){body{padding-top:24px}.line{grid-template-columns:82px 1fr 85px;gap:5px;font-size:13px}.key{gap:10px}h2{font-size:18px}.top span{font-size:13px}button,select{font-size:14px}.top{display:block}}
+</style>
+<header><small>SCRIBADEV &nbsp; / &nbsp; BLOOD R9</small>
+<h1>Quanto tempo leva cada tarefa?</h1>
+<p>Windows x64 · Core Ultra 9 185H · GeForce RTX 4070 Laptop de 8 GB · Whisper Tiny</p></header>
+<div class="controls"><nav><button id="versions" aria-pressed="true">Python, C++/Qt e Blood</button><button id="regression" aria-pressed="false">Blood r6, r8 e r9</button></nav>
+<label>Medir <select id="metric"><option value="wall">Tempo total</option><option value="peak">Memória de pico</option></select></label></div>
+<div class="key" id="legend"></div>
+<p id="note"></p><main></main>
+<footer>
+<h2>Como ler a comparação</h2>
+<p>Cada barra mostra a mediana de seis processos independentes, após descartar o aquecimento. A escala de cada grupo vai até a maior mediana daquela tarefa. Quanto menor, melhor. A tabela de cada grupo mostra a dispersão.</p>
+<p>O tempo inclui a abertura e o encerramento do processo. A memória corresponde ao pico do conjunto de trabalho desse processo, sem VRAM. O diagnóstico de cada implementação tem escopo próprio. No índice há 100 reuniões de teste e a busca retorna 20 resultados.</p>
+<p>O motor Python é faster-whisper com CTranslate2. As versões nativas usam whisper.cpp. As três rodam em português com feixe 1, seis threads de CPU, sem VAD e sem diarização. Os trechos mais longos repetem um áudio de teste e não medem qualidade nem desempenho do Large V3 Turbo.</p>
+</footer>
+<script>
+const runs={"versions":{"version":{"Qt":{"wall":[52.083,53.845,54.394,55.844,56.379,58.343],"peak":[11.3789,11.3828,11.3828,11.3906,11.3945,11.3945],"wallMedian":55.119,"peakMedian":11.38671875},"Python":{"wall":[132.185,132.243,141.136,149.675,155.232,160.463],"peak":[25.75,25.957,26.1211,26.125,26.1953,26.2852],"wallMedian":145.40550000000002,"peakMedian":26.123046875},"Blood":{"wall":[55.814,57.821,59.996,62.777,62.856,65.349],"peak":[13.2813,13.2813,13.2813,13.2852,13.2891,13.2891],"wallMedian":61.3865,"peakMedian":13.283203125}},"reindex":{"Qt":{"wall":[146.084,183.155,185.107,189.144,208.667,210.962],"peak":[27.4258,27.4336,27.5117,27.5313,27.5391,27.5547],"wallMedian":187.1255,"peakMedian":27.521484375},"Python":{"wall":[678.762,703.093,847.289,892.908,935.71,957.272],"peak":[25.8789,26.0664,26.0977,26.1992,26.2461,26.3633],"wallMedian":870.0985000000001,"peakMedian":26.1484375},"Blood":{"wall":[86.391,97.263,114.933,115.114,126.115,138.517],"peak":[15.0352,15.0352,15.043,15.0469,15.0547,15.0586],"wallMedian":115.02350000000001,"peakMedian":15.044921875}},"search":{"Qt":{"wall":[64.414,64.694,66.017,67.765,74.671,75.883],"peak":[12.3633,12.3633,12.3711,12.3789,12.3984,12.4063],"wallMedian":66.89099999999999,"peakMedian":12.375},"Python":{"wall":[162.054,167.786,170.757,172.654,173.929,176.08],"peak":[23.7539,23.7695,23.8086,24.1367,24.1758,24.1758],"wallMedian":171.7055,"peakMedian":23.97265625},"Blood":{"wall":[64.015,66.769,69.382,77.561,79.745,83.004],"peak":[14.4336,14.4375,14.4375,14.4414,14.4492,14.4531],"wallMedian":73.4715,"peakMedian":14.439453125}},"show":{"Qt":{"wall":[96.341,100.454,103.168,110.991,121.632,142.147],"peak":[26.4023,26.4063,26.4063,26.4102,26.4102,26.4688],"wallMedian":107.0795,"peakMedian":26.408203125},"Python":{"wall":[141.989,148.508,154.627,157.129,174.528,187.32],"peak":[24.7813,24.8359,24.875,24.9258,24.9375,24.9414],"wallMedian":155.878,"peakMedian":24.900390625},"Blood":{"wall":[55.347,58.858,59.868,60.333,68.083,79.197],"peak":[13.6953,13.6953,13.7031,13.707,13.707,13.7109],"wallMedian":60.1005,"peakMedian":13.705078125}},"doctor":{"Qt":{"wall":[228.456,331.689,344.846,345.116,363.689,387.735],"peak":[209.2617,209.293,209.2969,209.3008,209.3125,210.8086],"wallMedian":344.981,"peakMedian":209.298828125},"Python":{"wall":[1176.267,1204.651,1218.472,1227.215,1227.805,1231.212],"peak":[88.75,88.75,88.793,88.8164,88.8359,88.8633],"wallMedian":1222.8435,"peakMedian":88.8046875},"Blood":{"wall":[291.024,305.423,307.097,310.372,313.802,332.235],"peak":[199.2383,199.2383,199.25,199.2656,199.2656,199.3086],"wallMedian":308.7345,"peakMedian":199.2578125}},"cpu20":{"Qt":{"wall":[880.833,893.185,894.805,914.272,926.421,944.321],"peak":[171.0469,171.0938,171.1133,171.1211,171.1406,171.1758],"wallMedian":904.5385,"peakMedian":171.1171875},"Python":{"wall":[1113.678,1121.851,1191.83,1206.825,1224.235,1248.354],"peak":[261.3828,261.4102,261.6367,261.7578,261.875,261.9219],"wallMedian":1199.3274999999999,"peakMedian":261.697265625},"Blood":{"wall":[819.845,843.894,847.705,850.015,860.68,863.955],"peak":[158.6289,158.6523,158.6563,158.6602,158.668,158.7188],"wallMedian":848.86,"peakMedian":158.658203125}},"gpu20":{"Qt":{"wall":[719.835,796.566,809.482,890.576,892.661,1027.998],"peak":[455.2148,455.4609,455.5273,455.5273,455.5898,455.6719],"wallMedian":850.029,"peakMedian":455.52734375},"Python":{"wall":[1356.466,1469.997,1861.72,2002.885,2494.423,2627.186],"peak":[716.582,716.6953,717.1016,717.1211,722.9336,723.9336],"wallMedian":1932.3025,"peakMedian":717.111328125},"Blood":{"wall":[730.625,775.026,805.82,813.718,839.879,867.386],"peak":[445.7773,445.8672,445.875,445.8867,445.9258,446.2813],"wallMedian":809.769,"peakMedian":445.880859375}},"gpu81":{"Qt":{"wall":[1254.07,1255.889,1296.524,1300.619,1440.098,1512.33],"peak":[504.5586,504.5703,512.0195,512.1992,512.2266,512.293],"wallMedian":1298.5715,"peakMedian":512.109375},"Python":{"wall":[2282.75,2566.724,2697.882,2815.061,2871.321,2975.836],"peak":[764.4805,770.6758,772.6523,772.7188,779.875,780.4531],"wallMedian":2756.4715,"peakMedian":772.685546875},"Blood":{"wall":[1108.763,1193.919,1196.427,1218.923,1255.762,1399.473],"peak":[494.7852,501.3789,501.5977,501.6641,501.7383,501.8438],"wallMedian":1207.675,"peakMedian":501.630859375}},"gpu324":{"Qt":{"wall":[2863.173,2947.39,3005.188,3314.498,3754.896,3780.484],"peak":[539.6953,540.3633,540.5117,540.6211,547.8477,548.5039],"wallMedian":3159.843,"peakMedian":540.56640625},"Python":{"wall":[3071.105,3197.511,3214.709,3347.867,4365.953,4466.886],"peak":[968.6445,1006.7344,1007.168,1007.2305,1009.418,1009.6836],"wallMedian":3281.288,"peakMedian":1007.19921875},"Blood":{"wall":[2889.727,2893.554,2973.382,3016.719,3065.301,3262.878],"peak":[530.4727,530.4766,530.5352,530.625,530.7227,530.9141],"wallMedian":2995.0505000000003,"peakMedian":530.580078125}}},"regression":{"load":{"r8":{"wall":[188.207,188.724,194.613,232.556,401.303,594.555],"peak":[199.1094,199.2188,199.3477,199.5625,199.6055,199.6875],"wallMedian":213.5845,"peakMedian":199.455078125},"r6":{"wall":[286.298,327.587,332.277,338.676,340.214,343.708],"peak":[198.6641,198.6797,198.6836,198.6875,198.6953,198.6953],"wallMedian":335.4765,"peakMedian":198.685546875},"Blood":{"wall":[193.342,279.257,320.583,357.201,359.266,374.733],"peak":[198.7266,199.0508,199.0625,199.0664,199.0742,199.1016],"wallMedian":338.89200000000005,"peakMedian":199.064453125}},"gpu20":{"r8":{"wall":[729.621,1291.091,1316.243,1351.317,1403.465,1422.766],"peak":[444.4492,444.4844,444.5078,444.5352,445.418,445.4531],"wallMedian":1333.78,"peakMedian":444.521484375},"r6":{"wall":[773.324,836.437,856.721,859.731,928.517,989.659],"peak":[445.375,445.4453,445.5352,445.582,445.6797,445.8633],"wallMedian":858.226,"peakMedian":445.55859375},"Blood":{"wall":[706.946,708.462,787.438,793.752,979.573,994.386],"peak":[445.8164,445.8789,445.957,445.9648,446.0664,446.2617],"wallMedian":790.595,"peakMedian":445.9609375}},"gpu81":{"r8":{"wall":[1121.324,1803.393,1804.426,1828.542,1920.168,1924.806],"peak":[499.8789,500.9922,501.0977,501.4102,501.6289,501.7188],"wallMedian":1816.484,"peakMedian":501.25390625},"r6":{"wall":[1159.787,1171.875,1386.609,1414.614,1499.749,2164.601],"peak":[494.4492,494.5078,494.5391,501.0781,501.707,501.7109],"wallMedian":1400.6115,"peakMedian":497.80859375},"Blood":{"wall":[1222.335,1225.956,1271.89,1452.106,1520.855,1856.96],"peak":[494.7422,494.793,499.6953,501.3945,501.8555,501.9336],"wallMedian":1361.998,"peakMedian":500.544921875}},"gpu324":{"r8":{"wall":[2612.164,2801.524,2842.119,2940.194,3080.87,3344.095],"peak":[530.7305,531.1758,531.1875,531.3477,537.0859,537.3281],"wallMedian":2891.1565,"peakMedian":531.267578125},"r6":{"wall":[2655.267,2705.246,2755.465,2985.224,3011.92,3214.052],"peak":[530.0586,530.1523,530.3008,530.3516,530.3594,530.4961],"wallMedian":2870.3445,"peakMedian":530.326171875},"Blood":{"wall":[2633.209,2758.121,2802.51,2806.36,2915.321,2968.578],"peak":[530.3789,530.4063,530.5,530.5156,530.5703,530.6406],"wallMedian":2804.4350000000004,"peakMedian":530.5078125}}}};
+const title={version:'Exibir versão',doctor:'Diagnóstico pelo doctor',reindex:'Reconstruir o índice',search:'Buscar no índice',show:'Ler uma nota com transcrição',cpu20:'CPU · áudio de 20,3 s',gpu20:'CUDA · áudio de 20,3 s',gpu81:'CUDA · áudio de 81,0 s',gpu324:'CUDA · áudio de 324,1 s',load:'Carregar o CUDA sem transcrever'};
+const labels={r6:'Blood r6',r8:'Blood r8',Blood:'Blood r9',Qt:'C++/Qt',Python:'Python'};
+const colors=['#91aeea','#efb27f','#7dd7bd'];
+const el=id=>document.getElementById(id);
+const fmt=n=>n.toLocaleString('pt-BR',{maximumFractionDigits:1,minimumFractionDigits:1});
+let active='versions';
+function paint(){
+ const v=active==='versions', metric=el('metric').value, unit=metric==='wall'?' ms':' MiB';
+ const names=v?['Python','Qt','Blood']:['r6','r8','Blood'];
+ const ref=names[v?1:0];
+ ['versions','regression'].forEach(x=>el(x).setAttribute('aria-pressed',String(active===x)));
+ el('legend').innerHTML=names.map((x,i)=>'<span><i style="background:'+colors[i]+'"></i>'+labels[x]+'</span>').join('');
+ el('note').textContent='A diferença percentual compara a r9 com '+labels[ref]+'. '+(v?'As três implementações usam o mesmo conjunto de entradas.':'A r6 tem CUDA para SM 8.9. A r8 e a r9 usam as mesmas quatro DLLs multiarquitetura.');
+ document.querySelector('main').innerHTML=Object.entries(runs[active]).map(([task,items])=>{
+   const mid=x=>items[x][metric+'Median'];
+   const max=Math.max(...names.map(mid)),delta=100*(mid('Blood')/mid(ref)-1);
+   const tag='<span class="'+(delta>0?'slower':'')+'">r9 · '+(delta>0?'+':'')+fmt(delta)+'% em relação a '+labels[ref]+'</span>';
+   const bars=names.map((x,i)=>'<div class="line"><span>'+labels[x]+'</span><div><i style="width:'+mid(x)*100/max+'%;background:'+colors[i]+'"></i></div><b>'+fmt(mid(x))+unit+'</b></div>').join('');
+   const rows=names.map(x=>{const a=items[x][metric];return '<tr><td>'+labels[x]+'</td><td>'+fmt(a[0])+'</td><td>'+fmt(mid(x))+'</td><td>'+fmt(a[a.length-1])+'</td></tr>'}).join('');
+   return '<section><div class="top"><h2>'+title[task]+'</h2>'+tag+'</div>'+bars+'<details><summary>Ver intervalo das amostras ('+unit.trim()+')</summary><table><tr><th>Versão</th><th>Mínimo</th><th>Mediana</th><th>Máximo</th></tr>'+rows+'</table></details></section>';
+ }).join('');
+}
+['versions','regression'].forEach(x=>el(x).onclick=()=>{active=x;paint()});
+el('metric').onchange=paint;
+paint();
+</script></html>

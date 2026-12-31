@@ -1,6 +1,6 @@
 # ScribaDev · Native desktop
 
-> The `port/blood` branch includes an [experimental Blood desktop without Qt](docs/blood/desktop22.md). Windows x64 builds come in two editions, bundled CUDA and CPU. The Apple Silicon build includes Metal. See the [benchmarks](docs/blood/desktop22.md#desempenho) and [port history](docs/porte-blood.md). Downloads below are for the stable C++ and Qt release.
+> The `port/blood` branch includes an [experimental Blood desktop without Qt](docs/blood/desktop23.md). Windows x64 builds come in two editions, bundled CUDA and CPU. The Apple Silicon build includes Metal. See the [interactive Python, C++/Qt and Blood benchmarks](docs/blood/desempenho23.html) and [port history](docs/porte-blood.md). Downloads below are for the stable C++ and Qt release.
 
 [**Download v1.5**](https://github.com/parallaxiserror/ScribaDev/releases/tag/v1.5) · [Build guide in Portuguese](docs/desktop-nativo.md) · [v1.5 validation](docs/validacao-v1.5.md) · [Earlier tests](docs/resultado-cpp9.md) · [Português](README.md)
 

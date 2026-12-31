@@ -4,7 +4,8 @@ param(
     [Parameter(Mandatory)][string]$Frames100,
     [Parameter(Mandatory)][string]$Frames150,
     [string]$Reference="build/ui-four/cpp",
-    [string]$Output="dist/Blood-r7-comparacao.html"
+    [string]$Output="dist/Blood-r7-comparacao.html",
+    [ValidateSet("r7","r9")][string]$Revision="r7"
 )
 $ErrorActionPreference='Stop'
 Push-Location (Join-Path $PSScriptRoot '../..')
@@ -36,7 +37,7 @@ figure.both{display:flex;gap:6px}figure.both img{width:calc(50% - 3px);height:au
 <nav><button id="prev" aria-label="Anterior">←</button><button id="next" aria-label="Próxima">→</button>
 <label>Tela<select id="scene"></select></label><label>Tema<select id="theme"></select></label><label>Escala<select id="scale"></select></label>
 <label><input type="checkbox" id="both"> Lado a lado</label><button id="worst">Maior diferença neste tema</button></nav>
-<div class="bar"><button id="qt">C++ / Qt</button><input id="split" aria-label="Posição do divisor" type="range" value="50"><button id="blood">Blood r7</button></div>
+<div class="bar"><button id="qt">C++ / Qt</button><input id="split" aria-label="Posição do divisor" type="range" value="50"><button id="blood">Blood __REVISION__</button></div>
 <figure id="frame"><img id="bottom" alt="Blood"><img id="top" alt="Referência Qt"><div id="cut"></div></figure></main>
 <script>
 const rows=__DATA__,get=id=>document.getElementById(id);
@@ -57,6 +58,6 @@ scene.value="settings-1";theme.value="claude";show()
 </script></html>
 '@
     $json=ConvertTo-Json -InputObject $rows -Depth 4 -Compress -EscapeHandling EscapeHtml
-    $html.Replace('__DATA__',$json)|Set-Content -Encoding utf8 -LiteralPath $Output
+    $html.Replace('__REVISION__',$Revision).Replace('__DATA__',$json)|Set-Content -Encoding utf8 -LiteralPath $Output
     Get-Item -LiteralPath $Output | Select-Object Name,Length
 } finally { Pop-Location }

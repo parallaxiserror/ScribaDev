@@ -585,6 +585,8 @@ class Desktop final:public QObject {
         trayMenu.sync(utf8(status),active,profile.hours,overlay.speakers,autostart,int(themes.indexOf(profile.slug)));
         tray.setToolTip("ScribaDev — "+status);
         w("_lt_panel")->setVisible(active&&profile.live);
+        const int interval = active && profile.live && profile.model=="tinyasr" ? 200 : 1000;
+        if (!testing && tick.interval()!=interval) tick.setInterval(interval);
         overlay.camera=simulate||moments.enabled();
         overlay.mode=active?"recording":queued.isEmpty()?"idle":"processing";
         overlay.status=overlay.mode=="processing"?"Transcrevendo…":"";
@@ -624,11 +626,15 @@ class Desktop final:public QObject {
             QString html;
             for(const auto& line:recorder.liveLines()){
                 bool mic=line.stream=="mic";
+                auto message=line.text.toHtmlEscaped();
+                if(line.partial)
+                    message=QString("<span style='color:%1'><i>%2</i></span>").arg(c("muted"),message);
                 html+=QString("<span style='color:%1'>%2 · <b>%3</b></span> %4<br>")
-                    .arg(c(mic?"accent_hover":"ok"),elapsed(qint64(line.start)),mic?"Eu":"Participantes",line.text.toHtmlEscaped());
+                    .arg(c(mic?"accent_hover":"ok"),elapsed(qint64(line.start)),mic?"Eu":"Participantes",message);
             }
             auto view=w<QTextBrowser>("_lt_view");
-            if(html.isEmpty())html=recorder.liveError().toHtmlEscaped();
+            const auto failure=recorder.liveError();
+            if(!failure.isEmpty())html+=failure.toHtmlEscaped();
             if(view->property("previous").toString()!=html){
                 auto bar=view->verticalScrollBar();
                 // Layout can finish after setHtml(), even while the window is hidden.
@@ -688,8 +694,7 @@ class Desktop final:public QObject {
             moments.start(profile.dir,current);
             if(profile.live) {
                 const auto model=profile.model=="tinyasr" ? modelPath(profile.dir,profile.model,nullptr) : profile.model;
-                if(!model.isEmpty()) recorder.startLive(model,profile.speech);
-                else log("Prévia indisponível. Instale o plugin TinyASR para usar este modelo.");
+                recorder.startLive(model.isEmpty()?profile.model:model,profile.speech);
             }
             // Live preview already warms this same cache on its own worker.
             if (!profile.live && profile.model=="tinyasr" && profile.speech.engine!="cloud") {
@@ -1059,7 +1064,7 @@ static int dispatch(QStringList args) {
         return out("ScribaDev v"+release+" · C++20 · Qt "+qVersion()+" · UI OK");
     }
     if(cmd=="live")return liveCommand(p,args);
-    if(cmd=="--help"||cmd=="-h")return out("scribadev [run | setup | wizard | split PASTA TEMPO | purge [--dry-run] | settings | notes | timesheet | devices | detect | doctor [--ui] | record SEGUNDOS | live [--desde 10m] [--pasta PASTA] [--json] | transcribe PASTA | summarize PASTA | process PASTA | search | show PASTA | reindex | autostart | shortcut | components [--model tinyasr [--check | --from PASTA]] | --version]");
+    if(cmd=="--help"||cmd=="-h")return out("scribadev [run | setup | wizard | split PASTA TEMPO | purge [--dry-run] | settings | notes | timesheet | devices | detect | doctor [--ui] | record SEGUNDOS [--live] | live [--desde 10m] [--pasta PASTA] [--json] | transcribe PASTA | summarize PASTA | process PASTA | search | show PASTA | reindex | autostart | shortcut | components [--model tinyasr [--check | --from PASTA]] | --version]");
     if(cmd=="doctor"){
         if(args.contains("--export"))return out(exportDiagnosticZip(p.dir,p.recordings,args.value(args.indexOf("--export")+1)));
         const bool cloud=p.speech.engine=="cloud";
@@ -1089,8 +1094,15 @@ static int dispatch(QStringList args) {
     if(cmd=="record"){
         auto seconds=args.value(1).toInt();
         if(seconds<1||seconds>86400)return out("Informe a duração em segundos.",2);
+        const bool live=p.live||args.contains("--live");
+        const auto model=live && p.model=="tinyasr" ? modelPath(p.dir,p.model,nullptr) : p.model;
         auto folder=p.newFolder();Recorder rec;
-        rec.start(folder,p.mic,p.loopback);QThread::sleep(seconds);rec.stop();
+        rec.start(folder,p.mic,p.loopback);
+        if(live)rec.startLive(model.isEmpty()?p.model:model,p.speech);
+        QThread::sleep(seconds);
+        const auto warning=rec.liveError();
+        rec.stop();
+        if(!warning.isEmpty())qWarning("Live: %s",qPrintable(warning));
         return out(folder);
     }
     if(auto result=maintenanceCli(p.dir,args,[&](const QString& f){process(p,f,p.model,false,p.summarize,true);}))return *result;

@@ -63,6 +63,7 @@ public:
     SCRIBA_TINY_IMPORT(tinyasr_session_new, tinyasr_session*(const tinyasr_models*,const char*,double(*)(),uint32_t,int,char*,size_t));
     SCRIBA_TINY_IMPORT(tinyasr_session_set_context, void(tinyasr_session*,const char*,const char*,const char*,float));
     SCRIBA_TINY_IMPORT(tinyasr_session_push, const char*(tinyasr_session*,const float*,size_t));
+    SCRIBA_TINY_IMPORT(tinyasr_session_finish, const char*(tinyasr_session*));
     SCRIBA_TINY_IMPORT(tinyasr_session_free, void(tinyasr_session*));
     SCRIBA_TINY_IMPORT(tinylid_load, TinylidModel*(const uint8_t*,size_t));
     SCRIBA_TINY_IMPORT(tinylid_free, void(TinylidModel*));
@@ -157,30 +158,12 @@ class Stream {
     std::unique_ptr<tinyasr_session, decltype(model.api.tinyasr_session_free)> session{nullptr,model.api.tinyasr_session_free};
     std::vector<float> pending;
     double skipped=0;
-public:
-    explicit Stream(Model& owner) : model(owner) {}
-    Phrase partial;
+    bool finished=false;
     template<typename Emit>
-    void push(const std::vector<float>& samples,const QByteArray& prompt,Emit emitPhrase) {
-        const float* data=samples.data();
-        size_t count=samples.size();
-        if (!session) {
-            if (model.automatic()) {
-                pending.insert(pending.end(),samples.begin(),samples.end());
-                if (pending.size()<48000) return;
-                data=pending.data();
-                count=pending.size();
-            }
-            const auto code=model.detect(model.automatic()?pending:samples);
-            if (code.isEmpty()) { skipped+=double(count)/16000; pending.clear(); return; }
-            char error[512]{};
-            session.reset(model.api.tinyasr_session_new(model.get(),code.constData(),nullptr,1,1,error,sizeof error));
-            if (!session) throw std::runtime_error(error);
-            if (!prompt.isEmpty()) model.api.tinyasr_session_set_context(session.get(),prompt.constData(),nullptr,nullptr,0);
-        }
-        auto events=array(model.api.tinyasr_session_push(session.get(),data,count));
-        pending.clear();
-        for (auto event : events) {
+    void consume(const char* encoded, Emit& emitPhrase) {
+        // We do not install tinypar, so finalized words are append-only.
+        // A partial always replaces the previous hypothesis for this track.
+        for (const auto& event : array(encoded)) {
             const auto obj=event.toObject();
             const auto type=obj["type"].toString();
             if (type!="commit" && type!="partial") continue;
@@ -196,6 +179,41 @@ public:
                 if (!line.text.isEmpty()) emitPhrase(line);
             }
         }
+    }
+public:
+    explicit Stream(Model& owner) : model(owner) {}
+    Phrase partial;
+    template<typename Emit>
+    void push(const std::vector<float>& samples,const QByteArray& prompt,Emit emitPhrase,bool last=false) {
+        if (finished) return;
+        const float* data=samples.data();
+        size_t count=samples.size();
+        if (!session) {
+            if (model.automatic()) {
+                pending.insert(pending.end(),samples.begin(),samples.end());
+                if (pending.size()<48000 && !last) return;
+                data=pending.data();
+                count=pending.size();
+            }
+            if (!count) return;
+            const auto code=model.detect(model.automatic()?pending:samples);
+            if (code.isEmpty()) { skipped+=double(count)/16000; pending.clear(); return; }
+            char error[512]{};
+            session.reset(model.api.tinyasr_session_new(model.get(),code.constData(),nullptr,1,0,error,sizeof error));
+            if (!session) throw std::runtime_error(error);
+            if (!prompt.isEmpty()) model.api.tinyasr_session_set_context(session.get(),prompt.constData(),nullptr,nullptr,0);
+        }
+        if (count) consume(model.api.tinyasr_session_push(session.get(),data,count),emitPhrase);
+        pending.clear();
+    }
+    template<typename Emit>
+    void finish(const QByteArray& prompt,Emit emitPhrase) {
+        if (finished) return;
+        // Even a sub-three-second recording must pass through TinyLID.
+        if (!pending.empty()) push({},prompt,emitPhrase,true);
+        finished=true;
+        if (session) consume(model.api.tinyasr_session_finish(session.get()),emitPhrase);
+        partial={};
     }
 };
 }

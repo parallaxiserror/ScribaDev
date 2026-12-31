@@ -130,7 +130,7 @@ public static class ScribaTinyTest {
     'tinyasr_load', 'tinyasr_load_file', 'tinyasr_free', 'tinyasr_set_threads',
     'tinyasr_file_new', 'tinyasr_file_set_context', 'tinyasr_file_push', 'tinyasr_file_finish',
     'tinyasr_file_next', 'tinyasr_file_free', 'tinyasr_session_new', 'tinyasr_session_set_context',
-    'tinyasr_session_push', 'tinyasr_session_free', 'tinylid_detect', 'tinylid_free',
+    'tinyasr_session_push', 'tinyasr_session_finish', 'tinyasr_session_free', 'tinylid_detect', 'tinylid_free',
     'tinylid_load', 'tinylid_set_threads', 'tinylid_set_vad'
 ))
 "API 10 OK · $plugin"

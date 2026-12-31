@@ -501,7 +501,7 @@ struct Retention {
         // No recursive delete and no wildcard operations over arbitrary
         // user files. Only known outputs from this meeting can be moved.
         static const QRegularExpression known(
-            R"(^(?:(?:mic|loopback)\.(?:wav|opus|flac|live\.jsonl)|notas\.md|resumo\.md|transcript\.json|voices\.json|process\.log|pipeline\.log|state\.json)(?:\.bak)?$)");
+            R"(^(?:(?:mic|loopback)\.(?:wav|opus|flac|live\.jsonl|live\.partial\.json)|notas\.md|resumo\.md|transcript\.json|voices\.json|process\.log|pipeline\.log|state\.json)(?:\.bak)?$)");
         QStringList files;
         const auto entries = QDir(folder).entryInfoList(
             QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);

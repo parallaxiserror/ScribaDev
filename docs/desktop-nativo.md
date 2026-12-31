@@ -17,6 +17,20 @@ A partir de `1.4.28-native.2`, abra **Configurações → Transcrição → Comp
 
 O TinyASR usa a CPU. A opção automática usa o TinyLID para identificar português, espanhol, italiano ou inglês por canal. É possível escolher o idioma manualmente. A separação dos participantes continua a cargo do módulo de diarização do ScribaDev.
 
+### Transcrição ao vivo com TinyASR
+
+Na revisão de desenvolvimento, selecione **TinyASR** no modo local, conclua a instalação do plugin opcional e marque **Transcrever ao vivo** em **Configurações → Transcrição**. Salve as preferências e inicie uma nova gravação. Para ver as falas no Qt, expanda a janela se estiver usando a barra compacta.
+
+O texto com reticências é provisório. O TinyASR pode atualizar as últimas palavras antes de confirmar a fala. Cada fonte de áudio tem sua própria sessão. Quando a gravação termina, o aplicativo envia o áudio que falta, finaliza as sessões e descarta as hipóteses provisórias. A transcrição final e a diarização continuam disponíveis no processamento da reunião. Durante a gravação, os rótulos indicam o canal de áudio.
+
+Com o idioma automático, o TinyLID analisa até três segundos iniciais de cada canal. O áudio usado nessa etapa também entra no reconhecimento. Definir o idioma manualmente dispensa essa espera. O TinyASR usa CPU, inclusive nos pacotes com aceleração de Whisper.
+
+Para acompanhar pelo terminal, execute `scribadev live --desde 10m --json`. Para selecionar a reunião, use `scribadev live --pasta "CAMINHO_DA_REUNIÃO" --json`. Uma linha com `"partial": true` substitui a hipótese anterior daquele canal. Ao consumir o resultado, atualize a visualização usando a resposta atual para evitar repetições.
+
+A implementação usa as sessões da [API 10 do TinyASR](https://github.com/dkaraush/tinyasr/blob/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/include/tinyasr.h) e segue o comportamento de revisão de texto da [demonstração web](https://dkaraush.github.io/tinyasr/web/).
+
+### Comparação dos modelos
+
 A comparação usa [FLEURS em português do projeto TinyASR](https://dkaraush.github.io/tinyasr/benchmark.html). WER mede erros por palavra e CER por caractere. Taxas menores indicam menos erros nesse conjunto de 399 a 400 áudios por modelo. O Whisper Medium fica sem pontuação porque ele não participou da mesma avaliação. Os números são referências publicadas e podem variar em reuniões reais.
 
 Para instalar, verificar ou importar os arquivos de um computador conectado, use a CLI.

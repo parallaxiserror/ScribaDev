@@ -1,6 +1,6 @@
 # ScribaDev · Desktop nativo
 
-> A branch `port/blood` inclui o [desktop experimental em Blood sem Qt, com prévia ao vivo, medições e auditoria visual](docs/blood/desktop11.md). Veja também o [histórico do porte](docs/porte-blood.md). Os downloads abaixo correspondem à versão estável em C++ e Qt.
+> A branch `port/blood` inclui o [desktop experimental em Blood sem Qt, com prévia ao vivo, medições e auditoria visual](docs/blood/desktop14.md). Veja também o [histórico do porte](docs/porte-blood.md). Os downloads abaixo correspondem à versão estável em C++ e Qt.
 
 [**Baixar a versão v1.5**](https://github.com/parallaxiserror/ScribaDev/releases/tag/v1.5) · [Guia nativo](docs/desktop-nativo.md) · [Validação da v1.5](docs/validacao-v1.5.md) · [Testes anteriores](docs/resultado-cpp9.md) · [English](README.en.md)
 

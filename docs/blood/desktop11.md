@@ -1,5 +1,7 @@
 # ScribaDev em Blood · revisão do desktop independente
 
+> Veja a [revisão r6 com bandeja, CUDA, validação no macOS e medições mais recentes](desktop14.md).
+
 O alvo [blood-desktop](../../blood-desktop/CMakeLists.txt) compila a interface, a CLI e a lógica da aplicação em Blood 0.0.28. O pacote Windows x64 para CPU passou na inspeção de dependências e nos testes após extração. Ele funciona sem Qt, Python, Cython, PySide6 ou PyInstaller. A [versão anterior](desktop.md) e o código Qt em `native/` continuam disponíveis para comparação. A v1.5 publicada não mudou.
 
 ## O que mudou

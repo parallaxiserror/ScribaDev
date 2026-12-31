@@ -1,5 +1,7 @@
 # ScribaDev Desktop em Blood
 
+> Relatório histórico da primeira versão independente. Consulte a [revisão seguinte](desktop11.md) para o estado da interface, os testes e os novos benchmarks.
+
 O novo [projeto CMake](../../blood-desktop/CMakeLists.txt) gera a interface e a CLI diretamente em Blood 0.0.28. O ZIP experimental de Windows x64 para CPU não distribui Qt, Python, PySide6, PyInstaller nem o módulo antigo de desktop. A versão publicada v1.5 permanece inalterada.
 
 ## Estado do porte

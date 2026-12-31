@@ -47,7 +47,7 @@ fn save_row(s: u64, values: Vec<str>) needs { Sql } fails { DbError } {
 
 struct Inserts { meeting: u64, person: u64, action: u64, fts: u64 }
 
-priv fn index_one(db: u64, insert: Inserts, folder: str) -> bool needs { Sql, std.sys.Fs, std.sys.Clock } fails { DbError } {
+priv fn index_one(db: u64, insert: Inserts, folder: str, id_text: str, stamp: str) -> bool needs { Sql, std.sys.Fs, std.sys.Clock } fails { DbError } {
     if exists(std.path.join(folder,".deleted")) { return false }
     let data = read_object(std.path.join(folder,"meta.json"))?
     let meta = std.json.Cursor.new(data)
@@ -63,8 +63,8 @@ priv fn index_one(db: u64, insert: Inserts, folder: str) -> bool needs { Sql, st
     let duration_text = "$duration"
     let title = value(data,"title")
     let client = value(data,"client")
-    save_row(insert.meeting,[folder.clone(),value(data,"started_at"),value(data,"ended_at"),duration_text,
-        value(data,"status"),title.clone(),client.clone(),value(data,"meeting_title"),value(data,"export_path"),local_now()?])?
+    save_row(insert.meeting,[id_text.clone(),folder.clone(),value(data,"started_at"),value(data,"ended_at"),duration_text,
+        value(data,"status"),title.clone(),client.clone(),value(data,"meeting_title"),value(data,"export_path"),stamp.clone()])?
     let id = Sql.last_id(db)
     let names = Vec.new<str>()
     for p in n.participants.present {
@@ -84,13 +84,13 @@ priv fn index_one(db: u64, insert: Inserts, folder: str) -> bool needs { Sql, st
     true
 }
 
-fn rebuild(db: u64, folders: Vec<str>) -> u64 needs { Sql, std.sys.Fs, std.sys.Clock } fails { DbError } {
+fn update_index(db: u64, folders: Vec<str>, reset: bool) -> u64 needs { Sql, std.sys.Fs, std.sys.Clock } fails { DbError } {
     exec(db,"PRAGMA foreign_keys=ON")?
     exec(db,"BEGIN IMMEDIATE")?
     // Any failed statement or file read propagates to the owner which closes
     // the connection. SQLite rolls back the transaction on close.
     if db_version(db)? != 3 { fail .Query }
-    let meeting = prepare(db,"INSERT INTO meetings(folder,started_at,ended_at,duration_s,status,title,client,meeting_title,export_path,indexed_at) VALUES(?,?,?,NULLIF(?,''),?,?,?,?,?,?)")?
+    let meeting = prepare(db,"INSERT INTO meetings(id,folder,started_at,ended_at,duration_s,status,title,client,meeting_title,export_path,indexed_at) VALUES(NULLIF(?,''),?,?,?,NULLIF(?,''),?,?,?,?,?,?)")?
     defer { let _ = Sql.finalize(meeting) }
     let person_stmt = prepare(db,"INSERT INTO participants(meeting_id,name,role,kind) VALUES(?,?,?,?)")?
     defer { let _ = Sql.finalize(person_stmt) }
@@ -99,10 +99,22 @@ fn rebuild(db: u64, folders: Vec<str>) -> u64 needs { Sql, std.sys.Fs, std.sys.C
     let fts = prepare(db,"INSERT INTO meetings_fts(rowid,title,client,participants,body,transcript) VALUES(?,?,?,?,?,?)")?
     defer { let _ = Sql.finalize(fts) }
     let statements = Inserts { meeting, person: person_stmt, action: actions, fts }
-    exec(db,"DELETE FROM meetings_fts; DELETE FROM meetings")?
+    if reset { exec(db,"DELETE FROM meetings_fts; DELETE FROM meetings")? }
+    let stamp = local_now()?
     let count: u64 = 0
     for folder in folders {
-        if index_one(db,statements,folder)? { count += 1 }
+        let prior = ""
+        if !reset {
+            let lookup = prepare(db,"SELECT id FROM meetings WHERE folder=?")?
+            defer { let _ = Sql.finalize(lookup) }
+            bind(lookup,1,folder)?
+            if next(lookup)? { prior = "${Sql.integer(lookup,0)}" }
+        }
+        if !prior.is_empty() {
+            execute_row(db,"DELETE FROM meetings_fts WHERE rowid=?",[prior.clone()])?
+            execute_row(db,"DELETE FROM meetings WHERE id=?",[prior.clone()])?
+        }
+        if index_one(db,statements,folder,prior,stamp)? { count += 1 }
     }
     exec(db,"COMMIT")?
     count
@@ -115,7 +127,7 @@ fn reindex(dir: str, root: str) -> Output needs { Sql, std.sys.Fs, std.sys.Clock
     let db = database(std.path.join(dir,"index.db"),32774)?
     defer { let _ = Sql.close(db) }
     initialize(db)?
-    let count = rebuild(db,folders)?
+    let count = update_index(db,folders,true)?
     Output { text: "índice reconstruído: $count reunião(ões) indexada(s)\n" }
 }
 

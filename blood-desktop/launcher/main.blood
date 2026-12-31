@@ -1,0 +1,52 @@
+namespace scriba_gui
+
+extern service Win {
+    fn filename(module: u64, @ptr mut path: [u16], capacity: u32) -> u32 = "GetModuleFileNameW"
+    fn command() -> u64 = "GetCommandLineW"
+    fn create(@ptr exe: [u16], @ptr mut line: [u16], proc: u64, thread: u64, inherit: i32, flags: u32,
+              env: u64, cwd: u64, @ptr startup: [u64], @ptr mut info: [u64]) -> i32 = "CreateProcessW"
+    fn handle(kind: i32) -> u64 = "GetStdHandle"
+    fn wait(h: u64, timeout: u32) -> u32 = "WaitForSingleObject"
+    fn status(h: u64, mut result: u32) -> i32 = "GetExitCodeProcess"
+    fn close(h: u64) -> i32 = "CloseHandle"
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.Unsafe, Win, std.os.Libc } {
+        let exe = Vec.filled<u16>(32768,0)
+        let end = Win.filename(0,mut exe,32768).to_u64()
+        if end == 0 || end >= 32768 { return 1 }
+        while end > 0 && exe[end-1] != 92 && exe[end-1] != 47 { end -= 1 }
+        if end == 0 { return 1 }
+        let path = exe.slice(0,end)
+        std.utf16.utf8_to_utf16_into("scribadev.exe",mut path)
+        path.push(0)
+        // An absolute application name selects the sibling executable. Preserve
+        // the exact quoting of the original arguments in a writable buffer.
+        let ptr = std.ffi.Ptr.from_raw<u16>(Win.command())
+        let line = Vec.new<u16>()
+        for i in 0..32768u64 {
+            let ch = ptr.read_at(i)
+            line.push(ch)
+            if ch == 0 { break }
+        }
+        if line[line.len()-1] != 0 { return 1 }
+        let startup = Vec.filled<u64>(13,0)
+        startup[0] = 104
+        let info = Vec.filled<u64>(3,0)
+        let redirected = Win.handle(-11) != 0
+        if redirected {
+            startup[7] = 0x10000000000 // STARTF_USESTDHANDLES at byte offset 60
+            startup[10] = Win.handle(-10)
+            startup[11] = Win.handle(-11)
+            startup[12] = Win.handle(-12)
+        }
+        if Win.create(path,mut line,0,0,if redirected { 1 } else { 0 },0x08000000,0,0,startup,mut info) == 0 { return 1 }
+        let _ = Win.close(info[1])
+        defer { let _ = Win.close(info[0]) }
+        if !redirected && std.os.args().is_empty() { return 0 }
+        let code: u32 = 1
+        if Win.wait(info[0],0xffffffff) != 0 || Win.status(info[0],mut code) == 0 || code > 255 { return 1 }
+        code.to_u8()
+    }
+}

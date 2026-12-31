@@ -1,0 +1,42 @@
+namespace scriba_cli
+
+fn chat_view(d: Desk, mut v: ui.View<Event>, t: Ink) {
+    v.scroll("history",ui.Box { h: .Fill, gap: 9.0 }) { mut v =>
+        v.col("welcome",ui.Box { style: t.box }) { mut v =>
+            v.text_box("hint","Pergunte sobre esta reunião. Por padrão respondo pelo resumo. Para consultar as falas, ative a busca na transcrição.",.Fill,.Hug,t.normal)
+        }
+        for i in 0..d.history.len() {
+            let user = i%2 == 0
+            v.row_ix(i,ui.Box { gap: 8.0 }) { mut v =>
+                if user { v.space() }
+                v.col("bubble",ui.Box { style: if user { t.stripe } else { t.box }, w: .Fixed(v.width()*0.78) }) { mut v =>
+                    let lines = d.history[i].lines()
+                    for j in 0..lines.len() { v.text_box("line-$j",lines[j],.Fill,.Hug,t.normal) }
+                }
+            }
+        }
+    }
+    v.row("mode",ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        v.button_styled("back","‹ Voltar",t.gear,.Go(.Read))
+        v.button_styled("mode",if d.full_chat { "☑  buscar na transcrição" } else { "☐  buscar na transcrição" },t.gear,.ChatMode)
+        v.space()
+        v.button_styled("clear","Limpar",t.gear,.ClearChat)
+    }
+    v.row("chat",ui.Box { gap: 6.0 }) { mut v =>
+        field_input(d,mut v,t,15,"Pergunte sobre esta reunião…")
+        v.button_styled("ask","Perguntar",t.primary,.Run("chat"))
+    }
+    v.key(.Escape,ui.Mods {},.Go(.Read))
+}
+
+fn question_source(text: str, summary_only: bool) -> str {
+    if !summary_only { return text.clone() }
+    let .Some(at) = std.text.find_sub_in(text,0,text.len(),"## Transcrição completa") else { return text.clone() }
+    text[0..at].trim()
+}
+
+test "summary questions exclude verbatim transcript" {
+    let note = "Resumo\n## Transcrição completa\nSegredo"
+    assert question_source(note,true) == "Resumo"
+    assert question_source(note,false) == note
+}

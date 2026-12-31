@@ -2,6 +2,7 @@ namespace scriba_cli
 
 fn heading(panel: Panel) -> str {
     match panel {
+        .Chat => "Perguntar à reunião"
         .Editor => "Editar Markdown"
         .Author => "Assistente de perfil"
         .Home => "ScribaDev"
@@ -75,6 +76,7 @@ fn preferences(d: Desk, mut v: ui.View<Event>, t: Ink) {
         if d.tab == 8 {
             v.text("name","ScribaDev v@app_version@",t.title)
             v.text("engine","Blood · whisper.cpp 1.8.2 · TinyASR opcional",t.normal)
+            v.button_styled("news","Novidades",t.btn,.Dialog("news"))
             v.button_styled("diagnose","Verificar instalação",t.btn,.Run("doctor"))
         }
         settings_fields(d,mut v,t)
@@ -94,21 +96,7 @@ fn sheet(d: Desk, mut v: ui.View<Event>, t: Ink) {
         v.button_styled("add","Salvar",t.primary,.AddHours)
         return
     }
-    v.row("bar",ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-        field_input(d,mut v,t,7,"Mês (AAAA-MM)")
-        v.button_styled("list","Listar",t.btn,.Go(.Hours))
-        v.button_styled("add","Adicionar",t.primary,.Go(.Add))
-        v.button_styled("sync","Sincronizar",t.btn,.Run("sync"))
-    }
-    v.row("actions",ui.Box { gap: 6.0 }) { mut v =>
-        v.button_styled("backup","Backup",t.btn,.Run("backup"))
-        v.button_styled("export","Exportar XLSX",t.btn,.Run("export"))
-    }
-    v.row("import",ui.Box { gap: 6.0 }) { mut v =>
-        field_input(d,mut v,t,13,"Caminho da planilha .xlsx")
-        v.button_styled("import","Importar",t.btn,.Run("import"))
-    }
-    body_text(d,mut v,t)
+    month_view(d,mut v,t)
 }
 
 fn body_text(d: Desk, mut v: ui.View<Event>, t: Ink) {
@@ -122,12 +110,27 @@ fn body_text(d: Desk, mut v: ui.View<Event>, t: Ink) {
 
 fn draw(d: Desk, mut v: ui.View<Event>) {
     let t = palette(d,mut v)
+    if !d.dialog.is_empty() { dialog_view(d,mut v,t)
+        return
+    }
+    if d.panel == .People && d.roster.rows.is_empty() {
+        v.col("empty",ui.Box { style: t.root, h: .Fill, gap: 6.0 }) { mut v =>
+            v.text("info","Esta reunião não tem vozes separadas para rotular.",t.normal)
+            v.button_box("close","Fechar",.Fill,.Fixed(30.0),t.primary,.Go(.Read))
+            v.key(.Escape,ui.Mods {},.Go(.Read))
+        }
+        return
+    }
+    if d.compact { pill(d,mut v,t,d.session.is_some())
+        return
+    }
     v.col("root",ui.Box { style: t.root, h: .Fill, gap: 10.0 }) { mut v =>
         if d.panel != .Setup {
             v.key(.Hotkey(1),ui.Mods {},.Record)
             v.key(.Hotkey(2),ui.Mods {},.Restart)
+            v.key(.Hotkey(3),ui.Mods {},.Shot)
         }
-        if d.panel != .Notes && d.panel != .Log && d.panel != .Editor && d.panel != .Home && d.panel != .Setup && d.panel != .Settings {
+        if d.panel != .Chat && d.panel != .Hours && d.panel != .Notes && d.panel != .Log && d.panel != .Editor && d.panel != .Home && d.panel != .Setup && d.panel != .Settings {
             let previous: Panel = if d.panel == .People { .Read } else if d.panel == .Read { .Notes } else if d.panel == .Add { .Hours } else { .Home }
             v.row("back",ui.Box { gap: 12.0, align: .Center }) { mut v =>
                 v.button_styled("return","‹",t.btn,.Go(previous))
@@ -139,6 +142,7 @@ fn draw(d: Desk, mut v: ui.View<Event>) {
             v.button_styled("stop","■ Parar gravação",t.primary,.Record)
         }
         match d.panel {
+            .Chat => chat_view(d,mut v,t)
             .Editor => editor_view(d.draft,mut v,t)
             .Author => author_screen(d,mut v,t)
             .Home => home(d,mut v,t)
@@ -158,16 +162,7 @@ fn draw(d: Desk, mut v: ui.View<Event>) {
                     field_input(d,mut v,t,d.form.len()+16,"Corte (HH:MM:SS)")
                     v.button_styled("split","Dividir",t.btn,.Run("split"))
                 }
-                v.row("chat",ui.Box { gap: 6.0 }) { mut v =>
-                    field_input(d,mut v,t,15,"Pergunte à IA sobre a reunião")
-                    v.button_styled("ask","Perguntar",t.primary,.Run("chat"))
-                }
-                if !d.reply.is_empty() {
-                    v.scroll("reply",ui.Box { h: .Fixed(144.0), gap: 4.0, style: t.box }) { mut v =>
-                        let lines = d.reply.lines()
-                        for i in 0..lines.len() { v.text_box("answer-$i",lines[i],.Fill,.Hug,t.normal) }
-                    }
-                }
+                v.button_styled("ask","Perguntar à reunião",t.primary,.Go(.Chat))
                 body_text(d,mut v,t)
             }
             .Log => log_screen(d,mut v,t)
@@ -183,6 +178,12 @@ fn draw(d: Desk, mut v: ui.View<Event>) {
             }
             .Transcribe => {
                 field_row(d,mut v,t,14,"Pasta da reunião")
+                v.row("voices",ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    v.text("label","Participantes",t.normal)
+                    v.button_styled("minus","−",t.btn,.Count(-1))
+                    v.text("number",if d.speakers == 0 { "Automático" } else { "${d.speakers}" },t.normal)
+                    v.button_styled("plus","+",t.btn,.Count(1))
+                }
                 field_row(d,mut v,t,10,"Modelo")
                 field_row(d,mut v,t,11,"Idioma")
                 v.button_styled("start","Transcrever",t.primary,.Run("transcribe"))
@@ -214,16 +215,33 @@ fn validate_layout() -> bool {
         d.theme = name.clone()
         for z in [1.0f64,1.5] {
             d.zoom = z
-            for page in [Panel.Home,.Editor,.Author,.Settings,.Notes,.Read,.People,.Log,.Services,.Setup,.Hours,.Add,.Transcribe] {
+            for name in ["pending","ask","tinyasr-download","crash","news","news-multiple"] {
+                d.dialog = name.clone()
+                let scene = ui.Scene.new<Event>(580.0,680.0)
+                let shell = ui.FakeShell {}
+                let _ = scene.step_outline_with(d,mut shell,ui.OutlineText {},draw)
+                if scene.node_count() < 5 { return false }
+            }
+            d.dialog = ""
+            for page in [Panel.Home,.Chat,.Editor,.Author,.Settings,.Notes,.Read,.People,.Log,.Services,.Setup,.Hours,.Add,.Transcribe] {
                 d.panel = page
-                let steps: u64 = if page == .Setup { 6 } else if page == .Settings { 9 } else { 1 }
+                let steps: u64 = if page == .People { 2 } else if page == .Hours { 4 } else if page == .Setup { 6 } else if page == .Settings { 9 } else { 1 }
                 for i in 0..steps {
+                    if page == .People {
+                        d.roster.rows = []
+                        if i == 1 { d.roster.rows.push(Label { old: "Participante 1", current: "Ana", confirmed: true, raw: "" }) }
+                    }
+                    if page == .Hours { d.hours = true
+                        d.work.page = i
+                    }
                     d.tab = if page == .Settings { i } else { 0 }
                     d.setup.stage = if page == .Setup { i } else { 0 }
                     let scene = ui.Scene.new<Event>(580.0,680.0)
                     let shell = ui.FakeShell {}
                     let _ = scene.step_outline_with(d,mut shell,ui.OutlineText {},draw)
-                    if scene.node_count() < 5 { return false }
+                    // The empty voice dialog has only the container, message and close button.
+                    let minimum: u64 = if page == .People && i == 0 { 3 } else { 5 }
+                    if scene.node_count() < minimum { return false }
                 }
             }
         }
@@ -243,11 +261,20 @@ fn capture(path: str, d: Desk, width: u64, height: u64) -> bool needs { ui.Windo
     (try store_file(path,buf)).is_ok()
 }
 
-fn render_gallery(root: str) -> bool needs { ui.WindowHost, std.sys.Fs } {
+// Renderer fixture only. No handles are opened and no audio is recorded.
+fn sample_recording() -> Session {
+    let driver = Driver { lib: 0, inputs: 0, release: 0, name: 0, start: 0, active: 0, stop: 0 }
+    let mic = Input { handle: 0, info: StreamInfo { file: "mic.wav", device: "", rate: 16000, channels: 1, offset_seconds: 0.0 } }
+    let loopback = Input { handle: 0, info: StreamInfo { file: "loopback.wav", device: "", rate: 16000, channels: 1, offset_seconds: 0.0 } }
+    Session { driver, folder: "", start: 0, stamp: "", mic, loopback }
+}
+
+fn render_gallery(root: str, zoomed: bool) -> bool needs { ui.WindowHost, std.sys.Fs } {
     if !valid_dir(root) { return false }
     for theme in ["claude","light","vscode","sublime"] {
         let d = example()
         d.theme = theme.clone()
+        if zoomed { d.zoom = 1.5 }
         let cfg = toml.parse("") catch { _ => return false }
         read_fields(mut d,cfg)
         d.setup.detail = "8 núcleos · 16 GB RAM · cpu"
@@ -257,11 +284,53 @@ fn render_gallery(root: str) -> bool needs { ui.WindowHost, std.sys.Fs } {
         d.inputs[11] = "pt"
         let dir = std.path.join(root,theme)
         std.sys.Fs.create_dir(dir) catch { _ => return false }
-        for i in 0..25u64 {
+        for i in 0..47u64 {
             let name = "home"
             let w: u64 = 580
             let h: u64 = 680
-            if i == 1 { d.panel = .Notes
+            if i >= 39 {
+                name = ["ask","ask-zero","crash","news","news-multiple","pending","pill-status","tinyasr-download"][i-39].clone()
+                d.dialog = if i == 45 { "" } else if i == 40 { "ask" } else { name.clone() }
+                d.compact = i == 45
+                d.busy = false
+                d.speakers = if i == 39 { 3 } else { 0 }
+                d.message = "Captura salva."
+                d.fault = "Falha ao executar a operação. Verifique os arquivos e as permissões."
+                w = if zoomed { [516u64,516,1020,900,900,900,501,684][i-39] } else { [344u64,344,680,600,600,660,334,456][i-39] }
+                h = if zoomed { [386u64,386,660,1020,1020,800,66,540][i-39] } else { [257u64,257,440,680,680,560,44,376][i-39] }
+            } else if i >= 34 {
+                d.panel = .Home
+                d.compact = i != 34
+                d.busy = i == 38
+                d.session = if i == 34 || i == 36 || i == 37 { .Some(sample_recording()) } else { .None }
+                d.timer = 75
+                d.speakers = if i == 37 { 4 } else { 1 }
+                d.last_shot = if i == 37 { 75 } else { -10 }
+                name = ["recording","pill-idle","pill-recording","pill-print","pill-processing"][i-34].clone()
+                if d.compact { w = 334
+                    h = 44
+                }
+            } else if i >= 32 {
+                d.panel = .People
+                name = if i == 32 { "voices-edited" } else { "voices-empty" }
+                if i == 32 {
+                    d.roster.rows = d.roster.rows.slice(0,3)
+                    d.roster.rows[2].confirmed = true
+                    w = 436
+                    h = 298
+                } else {
+                    d.roster.rows = []
+                    w = 304
+                    h = 84
+                }
+            } else if i >= 28 {
+                d.panel = .Chat
+                name = ["chat","chat-clear","chat-search","chat-summary"][i-28].clone()
+                d.full_chat = i == 30
+                d.history = if i == 29 { [] } else { ["Qual é o prazo?","A entrega está prevista para março."] }
+                w = 640
+                h = 620
+            } else if i == 1 { d.panel = .Notes
                 d.board.rows[0].title = "Boleto não gera"
                 d.board.rows[0].client = "ACME"
                 d.board.rows[0].people = 1
@@ -269,7 +338,7 @@ fn render_gallery(root: str) -> bool needs { ui.WindowHost, std.sys.Fs } {
                 d.content = "## Objetivo\nInvestigar o boleto em produção.\n## Participantes\n• **Participante 1**: fala do financeiro"
                 name = "notes"
                 w = 880
-            } else if i == 2 || i >= 23 {
+            } else if i == 2 || i == 23 || i == 24 {
                 d.panel = .Log
                 name = if i == 23 { "log-warnings" } else if i == 24 { "log-search" } else { "log" }
                 d.log.minimum = if i == 23 { 1 } else { 0 }
@@ -278,9 +347,17 @@ fn render_gallery(root: str) -> bool needs { ui.WindowHost, std.sys.Fs } {
                     LogItem { severity: 1, text: "Aviso de teste" },LogItem { severity: 2, text: "Erro de teste\n  Detalhes do erro" }]
                 w = 800
                 h = 600
-            } else if i == 3 { d.panel = .Hours
+            } else if i == 3 || i >= 25 {
+                d.panel = .Hours
                 d.content = ""
-                name = "hours-0"
+                d.hours = true
+                d.inputs[7] = "2026-07"
+                d.work.page = if i == 3 { 0 } else { i-24 }
+                d.work.clients = ["Delta Peças · MM03","Vetra"]
+                d.work.rows = [HourLine { id: 1, day: "2026-07-14", period: "09:00-10:00", minutes: 60, client: "Delta Peças", project: "MM03", note: "dia seguinte" },
+                    HourLine { id: 2, day: "2026-07-13", period: "08:00-13:00", minutes: 300, client: "Vetra", project: "", note: "manha" },
+                    HourLine { id: 3, day: "2026-07-13", period: "14:00-15:00", minutes: 60, client: "Cliente Novo", project: "", note: "call sugerida", suggested: true }]
+                name = "hours-${d.work.page}"
                 w = 820
             } else if i == 4 {
                 d.panel = .People
@@ -309,6 +386,22 @@ fn render_gallery(root: str) -> bool needs { ui.WindowHost, std.sys.Fs } {
                 name = "setup-${d.setup.stage}"
                 w = 680
                 h = 560
+            }
+            if zoomed && i < 39 {
+                if d.compact { w = 501
+                    h = 66
+                } else if d.panel == .Home { w = 800
+                    h = 840
+                } else if d.panel == .Notes || d.panel == .Hours { w = w*3/2
+                    h = 840
+                } else if d.panel == .People { w = if i == 33 { 456 } else { 537 }
+                    h = h*3/2
+                } else if d.panel == .Author { w = w*3/2
+                    h = h*3/2
+                } else {
+                    w = if d.panel == .Log { 960 } else if d.panel == .Chat { 840 } else if d.panel == .Settings { 1140 } else { 930 }
+                    h = 800
+                }
             }
             if !capture(std.path.join(dir,"$name.bgra"),d,w,h) { return false }
         }

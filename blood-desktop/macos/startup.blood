@@ -1,0 +1,30 @@
+namespace scriba_cli
+
+extern service SystemLinks {
+    fn executable(@ptr mut buf: [u8], mut size: u32) -> i32 = "_NSGetExecutablePath"
+}
+
+fn startup_plist(bundle: str) -> str {
+    let path = bundle.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;")
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>Label</key><string>dev.scribadev.blood</string><key>ProgramArguments</key><array><string>/usr/bin/open</string><string>-a</string><string>$path</string><string>--args</string><string>--minimized</string></array><key>RunAtLoad</key><true/></dict></plist>\n"
+}
+
+fn system_link(command: str, arg: str) -> str needs { Platform, SystemLinks, std.Unsafe, std.sys.Env, std.sys.Fs } fails { DbError } {
+    if command != "autostart" { fail .Query }
+    let home = std.sys.Env.var_non_empty("HOME") ?? ""
+    if !std.path.is_abs_in(.Posix,home) { fail .Query }
+    let folder = std.path.join(home,"Library/LaunchAgents")
+    let path = std.path.join(folder,"dev.scribadev.blood.plist")
+    if arg == "on" {
+        let bundle = std.path.normalize_in(.Posix,std.path.join(app_dir(),"../.."))
+        if !std.path.is_abs_in(.Posix,bundle) || !bundle.ends_with(".app") { fail .Query }
+        std.sys.Fs.make_dir_all(folder) catch { _ => fail .Query }
+        store_text(path,startup_plist(bundle))?
+    } else if exists(path) { std.sys.Fs.remove(path) catch { _ => fail .Query } }
+    if arg == "on" { "autostart ligado\n" } else { "autostart desligado\n" }
+}
+
+test "login plist escapes bundle names" {
+    let text = startup_plist("/Applications/A&B.app")
+    assert text.contains("A&amp;B.app") && text.contains("--minimized")
+}

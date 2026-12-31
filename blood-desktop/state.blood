@@ -1,9 +1,25 @@
 namespace scriba_cli
 
 @derive(Copy, Eq)
-enum Panel { Editor, Author, Home, Notes, Read, People, Hours, Add, Settings, Log, Setup, Services, Transcribe }
+enum Panel { Chat, Editor, Author, Home, Notes, Read, People, Hours, Add, Settings, Log, Setup, Services, Transcribe }
 
 enum Event {
+    AutomaticCount
+    AskTimeout
+    Dialog(str)
+    FilterTasks(u64)
+    SearchTasks(str)
+    SetTask(u64,str)
+    Ask(u64)
+    ChatMode
+    ClearChat
+    Mark(u64,bool)
+    HourPage(u64)
+    Customer(bool,str)
+    Register
+    Compact
+    Shot
+    Count(i32)
     NoteField(u64,str)
     Preview(u64)
     ReadTranscript(u64)
@@ -45,6 +61,23 @@ enum Event {
 }
 
 struct Desk {
+    dialog: str = ""
+    fault: str = ""
+    task_group: u64 = 0
+    task_search: str = ""
+    ask_seconds: i64 = 0
+    history: Vec<str> = []
+    full_chat: bool = false
+    question: str = ""
+    work: Worklog = Worklog {}
+    compact: bool = false
+    reopen: bool = false
+    speakers: i32 = 0
+    last_shot: i64 = -10
+    preview_bytes: u64 = 0
+    preview_on: bool = false
+    live_folder: str = ""
+    live_text: Vec<str> = []
     preview: Preview = Preview {}
     log: LogBook = LogBook {}
     panel: Panel = .Home
@@ -88,7 +121,7 @@ fn refresh(mut d: Desk) needs { std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.
     let dir = profile()
     if d.panel == .Home || d.panel == .Notes {
         let home = d.panel == .Home
-        d.board = dashboard(dir,if home { "" } else { d.inputs[0].clone() },if home { 5 } else { 250 })?
+        d.board = dashboard(dir,if home { "" } else { d.inputs[0].clone() },if home { 5 } else { 250 },if d.dialog == "pending" { d.task_group } else { 0 })?
         if !home { select_note(mut d,0) }
     } else if d.panel == .Read {
         let args: Vec<str> = ["show",d.folder.clone()]
@@ -96,12 +129,10 @@ fn refresh(mut d: Desk) needs { std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.
         let .Some(out) = show_record(args) else { fail .Query }
         d.content = out.text
     } else if d.panel == .Hours {
-        let args: Vec<str> = ["timesheet","list"]
-        if !d.inputs[7].is_empty() { args.push("--month")
-            args.push(d.inputs[7].clone())
-        }
-        let .Some(out) = timesheet(args) else { fail .Query }
-        d.content = out.text
+        if !d.hours { return }
+        let db = work_db()?
+        defer { let _ = Sql.close(db) }
+        load_month(mut d.work,db,d.inputs[7])?
     } else if d.panel == .Log {
         let file = std.path.join(dir,"scribadev.log")
         d.log.rows = load_log(file)?
@@ -160,9 +191,90 @@ fn save_settings(d: Desk) needs { std.sys.Env, std.sys.Fs } fails { DbError } {
     save_state(props)?
 }
 
-fn handle(mut d: Desk, move e: Event) needs { Voices, Power, Tiny, Library, std.sys.Process, Audio, Decoder, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Clock, std.Unsafe, Sql, Platform } fails { DbError } {
+fn handle(mut d: Desk, move e: Event) needs { Screen, Voices, Power, Tiny, Library, std.sys.Process, Audio, Decoder, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Clock, std.Unsafe, Sql, Platform } fails { DbError } {
     d.message = ""
     match move e {
+        .AutomaticCount => { d.speakers = 0
+            d.dialog = ""
+            return
+        }
+        .AskTimeout => return
+        .Dialog(name) => {
+            let reload = d.dialog == "pending"
+            d.dialog = move name
+            if !reload { return }
+            d.task_search = ""
+            d.task_group = 0
+        }
+        .SearchTasks(text) => { d.task_search = move text
+            return
+        }
+        .FilterTasks(group) => { d.task_group = group }
+        .SetTask(i,status) => {
+            if i >= d.board.tasks.len() { return }
+            update_task(d.board.tasks[i],status)?
+        }
+        .ChatMode => { d.full_chat = !d.full_chat }
+        .ClearChat => {
+            if !d.chat_pending { d.history = []
+                d.reply = ""
+                d.inputs[15] = ""
+            }
+        }
+        .Ask(i) => {
+            if i >= d.board.rows.len() || d.chat_pending { return }
+            if d.folder != d.board.rows[i].folder {
+                d.inputs[15] = ""
+                d.inputs[d.form.len()+16] = ""
+                d.history = []
+                d.reply = ""
+            }
+            d.folder = d.board.rows[i].folder.clone()
+            d.transcript = false
+            d.panel = .Chat
+        }
+        .Mark(i,reject) => {
+            if i >= d.work.rows.len() { return }
+            let db = work_db()?
+            defer { let _ = Sql.close(db) }
+            mark_hour(db,d.work.rows[i],reject,local_now()?)?
+        }
+        .HourPage(i) => {
+            d.work.page = i
+            return
+        }
+        .Customer(project,text) => {
+            if project { d.work.project = move text } else { d.work.client = move text }
+            return
+        }
+        .Register => {
+            let db = work_db()?
+            defer { let _ = Sql.close(db) }
+            register_client(db,d.work.client,d.work.project,local_now()?)?
+            d.work.project = ""
+            d.work.client = ""
+        }
+        .Compact => {
+            d.compact = !d.compact
+            d.reopen = true
+            return
+        }
+        .Count(n) => {
+            d.speakers = std.num.clamp(d.speakers+n,0,99)
+            return
+        }
+        .Shot => {
+            if d.session is .Some(s) {
+                save_shot(s) catch { _ => {
+                    d.message = "Não foi possível salvar a captura de tela."
+                    d.compact = false
+                    return
+                } }
+                d.last_shot = d.timer
+                d.message = "Captura salva."
+            }
+            return
+        }
         .Preview(i) => {
             select_note(mut d,i)
             return
@@ -182,6 +294,7 @@ fn handle(mut d: Desk, move e: Event) needs { Voices, Power, Tiny, Library, std.
             if i >= d.board.rows.len() || d.chat_pending { return }
             d.folder = d.board.rows[i].folder.clone()
             d.transcript = true
+            d.history = []
             d.reply = ""
             d.inputs[15] = ""
             d.inputs[d.form.len()+16] = ""
@@ -277,10 +390,10 @@ fn handle(mut d: Desk, move e: Event) needs { Voices, Power, Tiny, Library, std.
             }
         }
         .Go(panel) => {
+            d.dialog = ""
             if panel == .People {
                 d.roster = roster(d.folder) catch { _ => {
-                    d.message = "Nenhuma voz disponível. Ative a diarização e transcreva novamente."
-                    return
+                    Roster {}
                 } }
             }
             d.panel = panel
@@ -341,6 +454,7 @@ fn handle(mut d: Desk, move e: Event) needs { Voices, Power, Tiny, Library, std.
         .Open(i) => {
             if i >= d.board.rows.len() { return }
             if d.chat_pending { return }
+            d.history = []
             d.reply = ""
             d.inputs[15] = ""
             d.inputs[d.form.len()+16] = ""
@@ -351,9 +465,14 @@ fn handle(mut d: Desk, move e: Event) needs { Voices, Power, Tiny, Library, std.
         .Transcript => d.transcript = !d.transcript
         .Complete(i) => {
             if i >= d.board.tasks.len() { return }
-            complete_task(d.board.tasks[i])?
+            update_task(d.board.tasks[i],"done")?
         }
         .Run(op) => {
+            if op == "install" && d.inputs[10].trim() == "tinyasr" && d.dialog != "tinyasr-download" {
+                d.dialog = "tinyasr-download"
+                return
+            }
+            d.dialog = ""
             if op == "split" {
                 if !d.busy { d.todo = ["split",d.folder.clone(),d.inputs[d.form.len()+16].trim()] }
                 return
@@ -365,6 +484,8 @@ fn handle(mut d: Desk, move e: Event) needs { Voices, Power, Tiny, Library, std.
                     if d.inputs[15].trim().is_empty() { d.todo = []
                         return
                     }
+                    d.question = d.inputs[15].trim()
+                    if !d.full_chat { d.todo[0] = "chat-summary" }
                     d.chat_pending = true
                     d.todo.push(d.inputs[15].clone())
                 }
@@ -378,6 +499,10 @@ fn handle(mut d: Desk, move e: Event) needs { Voices, Power, Tiny, Library, std.
                 else if op == "doctor" { d.todo = ["doctor","--ui"] }
                 else if op == "install" { d.todo = ["components","--model",d.inputs[10].trim()] }
                 else { d.todo = [op.clone(),d.inputs[14].trim(),"--model",d.inputs[10].trim(),"--language",d.inputs[11].trim()] }
+                if (op == "transcribe" || op == "process") && d.speakers > 0 {
+                    d.todo.push("--speakers")
+                    d.todo.push("${d.speakers}")
+                }
                 return
             }
             let args: Vec<str> = ["timesheet",op.clone()]
@@ -406,11 +531,14 @@ fn handle(mut d: Desk, move e: Event) needs { Voices, Power, Tiny, Library, std.
             d.inputs[14] = folder
             d.timer = 0
             let next = start_session()?
+            d.last_shot = -10
+            d.speakers = 0
             d.session = .Some(move next)
             d.message = "Gravação anterior salva. Nova gravação iniciada."
             return
         }
         .Record => {
+            d.dialog = ""
             d.automatic = false
             if d.session.take() is .Some(active) {
                 let folder = finish_session(move active) catch { _ => {
@@ -418,13 +546,17 @@ fn handle(mut d: Desk, move e: Event) needs { Voices, Power, Tiny, Library, std.
                     return
                 } }
                 d.inputs[14] = folder
+                d.compact = false
                 d.panel = .Transcribe
                 d.message = "Gravação salva."
+                ask_count(mut d)
             } else {
                 let session = start_session() catch { _ => {
                     d.message = "Não foi possível iniciar a gravação. Verifique as permissões de áudio e os dispositivos."
                     return
                 } }
+                d.last_shot = -10
+                d.speakers = 0
                 d.session = .Some(move session)
                 d.timer = 0
             }

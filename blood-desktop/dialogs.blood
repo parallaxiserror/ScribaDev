@@ -1,0 +1,141 @@
+namespace scriba_cli
+
+fn ask_count(mut d: Desk) {
+    let enabled = false
+    let ask = true
+    d.ask_seconds = 90
+    for i in 0..d.form.len() {
+        let f = d.form[i]
+        if f.table != "diarization" { continue }
+        let setting = d.inputs[i+16]
+        if f.key == "enabled" { enabled = setting == "true" }
+        if f.key == "ask_speakers" { ask = setting == "true" }
+        if f.key == "ask_speakers_timeout" { d.ask_seconds = std.num.parse_i64(setting) catch { _ => 90 } }
+    }
+    if enabled && ask { d.dialog = "ask" }
+}
+
+fn amount(bytes: u64) -> str {
+    let n = ((bytes*100+524288)/1048576).to_i64()
+    "${n/100},${two(n%100)} MiB"
+}
+
+fn download_details(mut v: ui.View<Event>, t: Ink) {
+    v.text("title","Baixar TinyASR",t.title)
+    v.text_box("info","Transcrição local em CPU · Português, espanhol, italiano e inglês",.Fill,.Hug,t.normal)
+    let files = tiny_assets()
+    let total: u64 = 0
+    let installed: u64 = 0
+    let names = ["Motor TinyASR","Modelo de transcrição","Detecção de fala · Silero VAD","Identificação de idioma · TinyLID"]
+    for i in 0..files.len() {
+        let bytes = if files[i].packed > 0 { files[i].packed } else { files[i].size }
+        total += bytes
+        installed += files[i].size
+        if i < names.len() {
+            v.row_ix(i,ui.Box { gap: 4.0 }) { mut v =>
+                v.text("item",names[i],t.normal)
+                v.space()
+                v.text("size",amount(bytes),t.normal)
+            }
+        }
+    }
+    v.text("disk","Espaço em disco após instalar · ${amount(installed)}",t.normal)
+    v.text_box("hash","Os arquivos serão verificados por SHA-256. A diarização usa um componente separado.",.Fill,.Hug,t.muted)
+    v.space()
+    v.row("actions",ui.Box { gap: 6.0 }) { mut v =>
+        v.button_styled("close","Cancelar",t.btn,.Dialog(""))
+        v.space()
+        v.button_styled("ok","Baixar ${amount(total)}",t.primary,.Run("install"))
+    }
+}
+
+fn pending_list(d: Desk, mut v: ui.View<Event>, t: Ink) {
+    v.row("heading",ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        v.text("name","Pendências",t.title)
+        v.text("count","${d.board.tasks.len()} item(ns)",t.muted)
+        v.space()
+        v.button_styled("close","Fechar",t.btn,.Dialog(""))
+    }
+    let groups = ["Ativas","Bloqueantes","Resolvidas","Dispensadas","Arquivadas"]
+    v.row("groups",ui.Box { gap: 4.0 }) { mut v =>
+        for i in 0..groups.len() {
+            v.button_styled(groups[i],groups[i],if d.task_group == i { t.selected } else { t.tab },.FilterTasks(i))
+        }
+    }
+    v.field("query","Buscar nos itens ou por cliente…",d.task_search,ui.FieldSpec { style: t.field }) { move s => Event.SearchTasks(move s) }
+    v.scroll("list",ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+        let q = std.text.lower(d.task_search.trim())
+        let empty = true
+        for i in 0..d.board.tasks.len() {
+            let item = d.board.tasks[i]
+            if !q.is_empty() && !std.text.lower(item.detail).contains(q) && !std.text.lower(item.client).contains(q) { continue }
+            empty = false
+            v.col_ix(i,ui.Box { style: t.band, gap: 4.0 }) { mut v =>
+                if !item.client.is_empty() { v.text("client",item.client,t.muted) }
+                v.text_box("detail",item.detail,.Fill,.Hug,t.normal)
+                v.row("actions",ui.Box { gap: 6.0 }) { mut v =>
+                    if d.task_group < 2 {
+                        v.button_styled("done","Resolver",t.btn,.Complete(i))
+                        v.button_styled("hide","Dispensar",t.btn,.SetTask(i,"dismissed"))
+                    } else {
+                        v.button_styled("open","Reabrir",t.btn,.SetTask(i,"open"))
+                    }
+                    if d.task_group != 4 { v.button_styled("archive","Arquivar",t.btn,.SetTask(i,"archived")) }
+                }
+            }
+        }
+        if empty { v.text("empty",if q.is_empty() && d.task_group == 0 { "Nenhuma pendência ativa. ✓" } else { "Nenhum item encontrado." },t.muted) }
+    }
+}
+
+fn dialog_view(d: Desk, mut v: ui.View<Event>, t: Ink) {
+    v.col("dialog",ui.Box { style: t.root, h: .Fill, gap: 10.0 }) { mut v =>
+        v.key(.Escape,ui.Mods {},.Dialog(""))
+        if d.dialog == "pending" { pending_list(d,mut v,t) }
+        else if d.dialog == "tinyasr-download" { download_details(mut v,t) }
+        else if d.dialog == "ask" {
+            v.text("label","Reunião encerrada",t.muted)
+            v.text_box("title","Quantas pessoas, além de você, participaram?",.Fill,.Hug,t.h)
+            v.text_box("hint","Conte só as outras vozes. Isso ajuda a separar os participantes na transcrição.",.Fill,.Hug,t.muted)
+            v.row("count",ui.Box { style: t.band, align: .Center }) { mut v =>
+                v.button_styled("less","−",t.btn,.Count(-1))
+                v.space()
+                v.text("value","${d.speakers}",t.title)
+                v.space()
+                v.button_styled("more","+",t.btn,.Count(1))
+            }
+            v.row("buttons",ui.Box { gap: 6.0 }) { mut v =>
+                v.button_styled("ok","Confirmar ${d.speakers}",t.primary,.Dialog(""))
+                v.button_styled("auto","Não sei / automático",t.btn,.AutomaticCount)
+            }
+        } else if d.dialog == "crash" {
+            v.text("title","Não foi possível concluir a operação",t.title)
+            v.text_box("detail",d.fault,.Fill,.Hug,t.normal)
+            v.text_box("hint","Consulte o log ou execute o diagnóstico da instalação antes de tentar de novo.",.Fill,.Hug,t.muted)
+            v.space()
+            v.row("actions",ui.Box { gap: 6.0 }) { mut v =>
+                v.button_styled("log","Abrir log",t.btn,.Go(.Log))
+                v.button_styled("doctor","Verificar instalação",t.btn,.Run("doctor"))
+                v.space()
+                v.button_styled("ok","Fechar",t.primary,.Dialog(""))
+            }
+        } else {
+            v.text("title","Novidades do ScribaDev",t.title)
+            v.scroll("notes",ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+                v.text("version","Desktop Blood",t.h)
+                v.text_box("changes","• Painel flutuante com controles de gravação e captura de tela.\n\n• Prévia local da transcrição durante a gravação.\n\n• Busca atualizada ao salvar a nota.\n\n• Perguntas sobre a ata ou sobre a transcrição completa.",.Fill,.Hug,t.normal)
+                v.button_styled("notes","Abrir notas",t.btn,.Go(.Notes))
+                if d.dialog == "news-multiple" {
+                    v.text("previous","ScribaDev 1.5",t.h)
+                    v.text_box("models","TinyASR e TinyLID opcionais, com download sob demanda e verificação de integridade.",.Fill,.Hug,t.normal)
+                    v.button_styled("hide","Mostrar apenas as novidades recentes",t.btn,.Dialog("news"))
+                } else { v.button_styled("all","Ver versões anteriores",t.btn,.Dialog("news-multiple")) }
+            }
+            v.button_styled("done","Entendi",t.primary,.Dialog(""))
+        }
+    }
+}
+
+test "tamanho de download em MiB" {
+    assert amount(1186816) == "1,13 MiB"
+}

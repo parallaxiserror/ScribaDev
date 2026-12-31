@@ -1,0 +1,181 @@
+namespace scriba_cli
+
+struct HourLine {
+    id: i64
+    day: str
+    period: str
+    minutes: i64
+    client: str
+    project: str
+    note: str
+    extra: bool = false
+    posted: bool = false
+    suggested: bool = false
+}
+
+struct Worklog {
+    rows: Vec<HourLine> = []
+    clients: Vec<str> = []
+    page: u64 = 0
+    client: str = ""
+    project: str = ""
+}
+
+fn work_db() -> u64 needs { std.sys.Env, std.sys.Fs, std.sys.FsSys, Sql, std.Unsafe } fails { DbError } {
+    let dir = profile()
+    let cfg = config(dir)?
+    let .Some(table) = cfg.get_table("timesheet") else { fail .Query }
+    if !(table.get_bool("enabled") ?? false) { fail .Query }
+    let .Some(raw) = expand_home((table.get_str("db_path") ?? "").trim()) else { fail .Query }
+    let path = if raw.is_empty() { std.path.join(dir,"timesheet.db") } else { clean_folder(raw) }
+    if !std.path.is_abs_in(flavor(),path) { fail .Query }
+    let parent = std.path.parent_in(flavor(),path) catch { _ => fail .Query }
+    std.sys.Fs.make_dir_all(parent) catch { _ => fail .Query }
+    let db = database(path,32774)?
+    errdefer { let _ = Sql.close(db) }
+    ledger_init(db)?
+    db
+}
+
+fn load_month(mut book: Worklog, db: u64, month: str) needs { Sql, std.Unsafe } fails { DbError } {
+    if month.len() != 7 || (try std.time.parse_date("$month-01")).is_err() { fail .Query }
+    let s = prepare(db,"SELECT e.id,work_date,start_time,end_time,minutes,COALESCE(c.name,e.client_text),COALESCE(p.code,e.project_text),description,overtime,posted,status FROM entries e LEFT JOIN clients c ON c.id=e.client_id LEFT JOIN projects p ON p.id=e.project_id WHERE work_date LIKE ? AND status<>'discarded' ORDER BY work_date DESC,start_time,e.id")?
+    defer { let _ = Sql.finalize(s) }
+    bind(s,1,"$month-%")?
+    let rows = Vec.new<HourLine>()
+    while next(s)? {
+        let a = column(s,2)?
+        let b = column(s,3)?
+        rows.push(HourLine { id: Sql.integer(s,0), day: column(s,1)?, period: "$a-$b", minutes: Sql.integer(s,4),
+            client: column(s,5)?, project: column(s,6)?, note: column(s,7)?, extra: Sql.integer(s,8) != 0,
+            posted: Sql.integer(s,9) != 0, suggested: column(s,10)? == "suggested" })
+    }
+    book.rows = move rows
+    let c = prepare(db,"SELECT name,COALESCE(group_concat(p.code,', '),'') FROM clients c LEFT JOIN projects p ON p.client_id=c.id AND p.active=1 WHERE c.active=1 GROUP BY c.id ORDER BY name")?
+    defer { let _ = Sql.finalize(c) }
+    book.clients = []
+    while next(c)? { book.clients.push(combine(column(c,0)?,column(c,1)?,"   ·   ")) }
+}
+
+fn mark_hour(db: u64, row: HourLine, reject: bool, stamp: str) needs { Sql } fails { DbError } {
+    if row.suggested {
+        execute_row(db,"UPDATE entries SET status=?,updated_at=? WHERE id=? AND work_date=? AND status='suggested'",
+            [if reject { "discarded" } else { "confirmed" },stamp.clone(),"${row.id}",row.day.clone()])?
+    } else if !reject {
+        execute_row(db,"UPDATE entries SET posted=?,posted_at=NULLIF(?,''),updated_at=? WHERE id=? AND work_date=? AND status='confirmed' AND posted=?",
+            [if row.posted { "0" } else { "1" },if row.posted { "" } else { stamp.clone() },stamp.clone(),"${row.id}",row.day.clone(),if row.posted { "1" } else { "0" }])?
+    }
+}
+
+fn register_client(db: u64, name: str, project: str, stamp: str) needs { Sql } fails { DbError } {
+    let client = name.trim()
+    if client.is_empty() { fail .Query }
+    exec(db,"BEGIN IMMEDIATE")?
+    errdefer { exec(db,"ROLLBACK") catch { _ => () } }
+    execute_row(db,"INSERT INTO clients(name,created_at) VALUES(?,?) ON CONFLICT(name) DO UPDATE SET active=1",[client.clone(),stamp.clone()])?
+    if !project.trim().is_empty() {
+        execute_row(db,"INSERT INTO projects(client_id,code) SELECT id,? FROM clients WHERE name=? ON CONFLICT(client_id,code) DO UPDATE SET active=1",[project.trim(),client.clone()])?
+    }
+    exec(db,"COMMIT")?
+}
+
+fn month_view(d: Desk, mut v: ui.View<Event>, t: Ink) {
+    let book = d.work
+    let accepted: i64 = 0
+    let sent: i64 = 0
+    let suggestions: i64 = 0
+    let pending: u64 = 0
+    let proposed: u64 = 0
+    for row in book.rows {
+        if row.suggested { suggestions += row.minutes
+            proposed += 1
+        } else { accepted += row.minutes
+            if row.posted { sent += row.minutes } else { pending += 1 }
+        }
+    }
+    let tabs = ["Apontamentos","Sugestões ($proposed)","A lançar ($pending)","Cadastro"]
+    v.row("tabs",ui.Box { gap: 2.0 }) { mut v =>
+        for i in 0..4u64 { v.button_styled("tab-$i",tabs[i],if i == book.page { t.selected } else { t.tab },.HourPage(i)) }
+        v.space()
+        v.button_styled("back","Voltar",t.gear,.Go(.Home))
+    }
+    v.key(.Escape,ui.Mods {},.Go(.Home))
+    if !d.hours { v.text_box("disabled","Ative o apontamento de horas nas configurações.",.Fill,.Hug,t.muted)
+        return
+    }
+    if book.page == 3 {
+        v.row("register",ui.Box { gap: 6.0 }) { mut v =>
+            v.field("client","Cliente",book.client,ui.FieldSpec { style: t.field }) { move s => Event.Customer(false,move s) }
+            v.field("project","Projeto",book.project,ui.FieldSpec { style: t.field }) { move s => Event.Customer(true,move s) }
+            v.button_styled("save","Cadastrar",t.primary,.Register)
+        }
+        v.scroll("clients",ui.Box { h: .Fill, style: t.field, gap: 6.0 }) { mut v =>
+            for i in 0..book.clients.len() { v.text("client-$i",book.clients[i],t.normal) }
+        }
+        return
+    }
+    v.row("bar",ui.Box { gap: 5.0, align: .Center }) { mut v =>
+        field_input(d,mut v,t,7,"Mês (AAAA-MM)")
+        v.button_styled("list","Listar",t.btn,.Go(.Hours))
+        v.button_styled("add","Adicionar…",t.primary,.Go(.Add))
+        v.button_styled("sync","Sincronizar",t.btn,.Run("sync"))
+    }
+    v.scroll("entries",ui.Box { h: .Fill, style: t.field, gap: 5.0 }) { mut v =>
+        let wide = v.width() > 700.0
+        v.row("header",ui.Box { gap: 6.0 }) { mut v =>
+            v.text_box("time","Horário",.Fixed(96.0),.Hug,t.h)
+            v.text_box("total","Total",.Fixed(43.0),.Hug,t.h)
+            v.text_box("client","Cliente",.Fixed(113.0),.Hug,t.h)
+            if wide { v.text_box("project","Projeto",.Fixed(92.0),.Hug,t.h) }
+            v.text_box("desc","Descrição",.Fill,.Hug,t.h)
+            v.text("posted","Lançado",t.h)
+        }
+        let day = ""
+        for i in 0..book.rows.len() {
+            let row = book.rows[i]
+            if book.page == 1 && !row.suggested || book.page == 2 && (row.posted || row.suggested) { continue }
+            if row.day != day { day = row.day.clone()
+                v.text("day-$i",day,t.h)
+            }
+            let style = if row.suggested { t.warning } else { t.normal }
+            v.row_ix(i,ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                v.text_box("time",row.period,.Fixed(96.0),.Hug,style)
+                v.text_box("total",hhmm(row.minutes),.Fixed(43.0),.Hug,style)
+                v.text_box("client",row.client,.Fixed(113.0),.Hug,style)
+                if wide { v.text_box("project",row.project,.Fixed(92.0),.Hug,style) }
+                v.text_box("note",if row.extra { "${row.note} (extra)" } else { row.note.clone() },.Fill,.Hug,style)
+                if row.suggested {
+                    v.button_styled("accept","✓",t.gear,.Mark(i,false))
+                    v.button_styled("dismiss","×",t.gear,.Mark(i,true))
+                } else { v.button_styled("posted",if row.posted { "☑" } else { "☐" },t.gear,.Mark(i,false)) }
+            }
+        }
+    }
+    v.text("summary","Total ${hhmm(accepted)}   ·   lançado ${hhmm(sent)}   ·   a lançar ${hhmm(accepted-sent)}   ·   sugestões ${hhmm(suggestions)}",t.muted)
+    v.row("actions",ui.Box { gap: 5.0 }) { mut v =>
+        v.button_styled("backup","Backup",t.btn,.Run("backup"))
+        v.button_styled("export","Exportar XLSX",t.btn,.Run("export"))
+        field_input(d,mut v,t,13,"Planilha .xlsx")
+        v.button_styled("import","Importar",t.btn,.Run("import"))
+    }
+}
+
+test "month filters, register project, confirm, post and unpost" {
+    provide { std.Unsafe, Sql } {
+        let db = database(":memory:",6) catch { _ => 0 }
+        assert db != 0
+        defer { let _ = Sql.close(db) }
+        assert (try ledger_init(db)).is_ok()
+        assert (try register_client(db,"Acme","MM03","2026-07-01")).is_ok()
+        assert (try register_client(db,"Acme","MM03","2026-07-01")).is_ok()
+        assert (try exec(db,"INSERT INTO entries(work_date,start_time,end_time,minutes,status,created_at,updated_at) VALUES('2026-07-01','10:00','11:00',60,'suggested','a','b')")).is_ok()
+        let b = Worklog {}
+        assert (try load_month(mut b,db,"2026-07")).is_ok()
+        assert b.clients.len() == 1 && b.clients[0].contains("MM03") && b.rows[0].suggested
+        for sent in [false,true,false] {
+            assert (try mark_hour(db,b.rows[0],false,"2026-07-01")).is_ok()
+            assert (try load_month(mut b,db,"2026-07")).is_ok()
+            assert b.rows[0].posted == sent && !b.rows[0].suggested
+        }
+    }
+}

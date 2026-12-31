@@ -1,0 +1,9 @@
+Package {
+    name: "scriba_gui"
+    version: "@app_version@"
+    windows: Windows { icon: "scriba.ico", product: "ScribaDev", description: "ScribaDev" }
+    ffi: Ffi {
+        symbols: ["GetModuleFileNameW","GetCommandLineW","GetStdHandle","CreateProcessW","WaitForSingleObject","GetExitCodeProcess","CloseHandle"]
+        windows: Link { libs: ["kernel32"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+    }
+}

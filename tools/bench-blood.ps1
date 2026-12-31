@@ -6,6 +6,8 @@ param(
     [string]$Output='build/blood-results.csv',
     [string]$ExperimentalASR,
     [switch]$Desktop,
+    [switch]$BloodReference,
+    [switch]$IndexOnly,
     [string]$TinyPlugin,
     [ValidateRange(3,100)][int]$Rounds=5
 )
@@ -36,11 +38,13 @@ public static class ScribaBenchMode {
 }
 "@
     }
+    if($IndexOnly -and !$BloodReference){throw '-IndexOnly exige -BloodReference'}
+    if($BloodReference -and !$Desktop){throw '-BloodReference exige -Desktop'}
     $previous=[ScribaBenchMode]::SetErrorMode(0x8003)
     $runs=@((Resolve-Path $Reference).Path,(Resolve-Path $Candidate).Path)
     $profile=New-Item -ItemType Directory -Path "build/bench-$([guid]::NewGuid().ToString('N'))"
     foreach($bin in $runs){
-        if($Desktop -and $bin -eq $runs[1]){
+        if($Desktop -and ($bin -eq $runs[1] -or $BloodReference)){
             if(!(Test-Path "$bin/scribadev.exe") -or !(Test-Path "$bin/scriba_whisper.dll") -or
                 (Test-Path "$bin/Qt*.dll") -or (Test-Path "$bin/scriba_desktop.dll")){throw "Pacote Blood inválido em $bin"}
             continue
@@ -56,7 +60,8 @@ public static class ScribaBenchMode {
     $fixture=(Resolve-Path tests/fixtures/reuniao_exemplo).Path
     $model=(Resolve-Path build/speech/ggml-tiny.bin).Path
     $meetings="$($profile.FullName.Replace('\','/'))/meetings"
-    foreach($i in 1..100) {
+    $collection=if($IndexOnly){1000}else{100}
+    foreach($i in 1..$collection) {
         $folder=New-Item -Type Directory -Path "$meetings/$i" -Force
         '{"status":"done","title":"Reunião de projeto","started_at":"2026-07-09T10:00:00","ended_at":"2026-07-09T10:15:00","duration_seconds":900}' | Set-Content "$folder/meta.json"
         "# Reunião $i`n## Resumo`nAção pendente`n## Transcrição completa`nOlá!" | Set-Content "$folder/notas.md"
@@ -86,6 +91,10 @@ public static class ScribaBenchMode {
     if($Desktop){
         if($ExperimentalASR){throw 'Teste Phonema separadamente.'}
         foreach($t in 'speech','wav'){$tasks.Remove($t)}
+        if($BloodReference){
+            $tasks.exportNote100=@('scribadev.exe','export-note',"$meetings/1")
+            $tasks.runtimeCore=@('scribadev.exe','--check-runtime')
+        }
         $tasks.whisper=@('scribadev.exe','transcribe')
         if($TinyPlugin){
             foreach($k in 0,1){
@@ -98,6 +107,13 @@ public static class ScribaBenchMode {
     if($ExperimentalASR){
         $asr=(Resolve-Path $ExperimentalASR).Path
         $tasks.greedy=@('scribadev.exe','transcribe')
+    }
+    if($IndexOnly){
+        $tasks=[ordered]@{
+            reindex1000=@('scribadev.exe','reindex')
+            exportNote1000=@('scribadev.exe','export-note',"$meetings/1")
+            search1000=@('scribadev.exe','search','reunião')
+        }
     }
     $outputs=@{}
     $data=foreach($task in $tasks.Keys){
@@ -142,16 +158,23 @@ public static class ScribaBenchMode {
                     if(!$p.WaitForExit(120000)){$p.Kill($true); throw "Timeout em $task"}
                     $timer.Stop()
                     if($p.ExitCode){throw "$task ($($p.ExitCode)) $($stderr.Result)"}
-                    if($task -eq 'gui' -and ($stdout.Result + $stderr.Result) -notmatch 'UI OK'){throw 'A interface não iniciou'}
-                    if($task -in 'version','reindex100','search100','show','live','wav'){
+                    if($task -in 'gui','runtimeCore' -and ($stdout.Result + $stderr.Result) -notmatch 'UI OK'){throw 'A interface não iniciou'}
+                    if($task -in 'version','reindex100','search100','reindex1000','search1000','show','live','wav'){
                         $text=$stdout.Result.ReplaceLineEndings()
+                        # The 1000-record search runs after exporting to each run's private profile.
+                        if($task -eq 'search1000'){
+                            $own="$profile/$k/ScribaDev/Notas/1.md"
+                            if(!$text.Contains($own)){throw "Caminho da nota ausente na busca do perfil $k"}
+                            $text=$text.Replace($own,'PROFILE/ScribaDev/Notas/1.md')
+                        }
                         if($outputs.ContainsKey($task) -and $text -cne $outputs[$task]){throw "Saída divergente em $task"}
-                        if($task -eq 'reindex100' -and $text -notmatch '100 reunião'){throw "Índice incompleto"}
-                        if($task -eq 'search100' -and $text -notmatch '20 resultado'){throw "Busca incompleta"}
+                        if($task.StartsWith('reindex') -and $text -notmatch "$collection reunião"){throw "Índice incompleto"}
+                        if($task.StartsWith('search') -and $text -notmatch '20 resultado'){throw "Busca incompleta"}
                         $outputs[$task]=$text
                     }
                     $engine=@('C++','Blood+Qt')[$k]
                     if($Desktop -and $k){$engine='Blood'}
+                    if($BloodReference -and !$k){$engine='Blood-a2ecfcc'}
                     if($task -in 'whisper','tinyasr'){
                         $lines=Get-Content "$session/transcript.json" -Raw | ConvertFrom-Json
                         $spoken=($lines.text -join ' ').Trim()
@@ -159,6 +182,10 @@ public static class ScribaBenchMode {
                         if(!$i){Write-Host "$engine - $task - $spoken"}
                         if($outputs.ContainsKey($task) -and $spoken -cne $outputs[$task]){throw "Texto divergente em $task"}
                         $outputs[$task]=$spoken
+                    }
+                    if($task.StartsWith('exportNote')){
+                        $exported=Get-Content -Raw -LiteralPath "$profile/$k/ScribaDev/Notas/1.md"
+                        if($exported -cne (Get-Content -Raw -LiteralPath "$meetings/1/notas.md")){throw "Nota exportada divergente em $engine"}
                     }
                     if($task.StartsWith('hour')){
                         $value=$stdout.Result.ReplaceLineEndings().Trim().Replace("$profile/$k","PROFILE").Replace("$profile\$k","PROFILE")

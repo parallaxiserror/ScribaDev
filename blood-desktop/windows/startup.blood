@@ -1,0 +1,82 @@
+namespace scriba_cli
+
+extern service SystemLinks {
+    fn init(reserved: u64, flags: u32) -> i32 = "CoInitializeEx"
+    fn uninit() = "CoUninitialize"
+    fn create(@ptr clsid: [u32], outer: u64, context: u32, @ptr iid: [u32], mut object: u64) -> i32 = "CoCreateInstance"
+    @indirect fn query(address: u64, object: u64, @ptr iid: [u32], mut out: u64) -> i32
+    @indirect fn release(address: u64, object: u64) -> u32
+    @indirect fn put(address: u64, object: u64, @ptr value: [u16]) -> i32
+    @indirect fn save(address: u64, object: u64, @ptr path: [u16], remember: i32) -> i32
+}
+
+fn com_method(object: u64, index: u64) -> u64 needs { std.Unsafe } {
+    let vtable = std.ffi.Ptr.from_raw<u64>(object).read_at(0)
+    std.ffi.Ptr.from_raw<u64>(vtable).read_at(index)
+}
+
+fn link_text(text: str) -> Vec<u16> {
+    let data = Vec.new<u16>()
+    std.utf16.utf8_to_utf16_into(text,mut data)
+    data.push(0)
+    data
+}
+
+fn shell_link(path: str, minimized: bool) needs { SystemLinks, Platform, std.Unsafe, std.sys.Fs } fails { DbError } {
+    let base = app_dir()
+    let target = std.path.join(base,"ScribaDevApp.exe")
+    if !std.path.is_abs_in(.Windows,base) || !exists(target) { fail .Query }
+    let init = SystemLinks.init(0,2)
+    if init < 0 && init != -2147417850 { fail .Query }
+    defer { if init >= 0 { SystemLinks.uninit() } }
+    // CLSID_ShellLink, IID_IShellLinkW and IID_IPersistFile on Windows x64.
+    let cls: Vec<u32> = [0x00021401,0,0xc0,0x46000000]
+    let iid: Vec<u32> = [0x000214f9,0,0xc0,0x46000000]
+    let persist: Vec<u32> = [0x0000010b,0,0xc0,0x46000000]
+    let link: u64 = 0
+    if SystemLinks.create(cls,0,1,iid,mut link) < 0 || link == 0 { fail .Query }
+    defer { let _ = SystemLinks.release(com_method(link,2),link) }
+    if SystemLinks.put(com_method(link,20),link,link_text(target)) < 0 ||
+        SystemLinks.put(com_method(link,9),link,link_text(base)) < 0 { fail .Query }
+    if minimized && SystemLinks.put(com_method(link,11),link,link_text("--minimized")) < 0 { fail .Query }
+    let file: u64 = 0
+    if SystemLinks.query(com_method(link,0),link,persist,mut file) < 0 || file == 0 { fail .Query }
+    defer { let _ = SystemLinks.release(com_method(file,2),file) }
+    if SystemLinks.save(com_method(file,6),file,link_text(path),1) < 0 { fail .Query }
+}
+
+fn link_path(id: i32) -> str needs { Platform } fails { DbError } {
+    let buf = Vec.filled<u16>(260,0)
+    if Platform.special_folder(0,id,0,0,mut buf) != 0 { fail .Query }
+    let end: u64 = 0
+    while end < 260 && buf[end] != 0 { end += 1 }
+    let path = std.utf16.utf16_to_utf8_strict(buf[0..end]) catch { _ => fail .Query }
+    if !std.path.is_abs_in(.Windows,path) { fail .Query }
+    std.path.join(path,"ScribaDev Blood.lnk")
+}
+
+fn system_link(command: str, arg: str) -> str needs { Platform, SystemLinks, std.Unsafe, std.sys.Env, std.sys.Fs } fails { DbError } {
+    if command == "--check-shortcut" {
+        let path = std.path.join(profile(),"test-${arg}.lnk")
+        if exists(path) { fail .Query }
+        shell_link(path,true)?
+        defer { std.sys.Fs.remove(path) catch { _ => () } }
+        let bytes = std.sys.Fs.read(path) catch { _ => fail .Query }
+        if bytes.len() <= 76 || scriba.le32(bytes,0) != 76 { fail .Query }
+        return "Atalho OK\n"
+    }
+    if command == "autostart" {
+        let path = link_path(7)?
+        if arg == "on" { shell_link(path,true)? }
+        else if exists(path) { std.sys.Fs.remove(path) catch { _ => fail .Query } }
+        return if arg == "on" { "autostart ligado\n" } else { "autostart desligado\n" }
+    }
+    let out = ""
+    for id in [16i32,2] {
+        if id == 16 && arg == "--start-menu-only" || id == 2 && arg == "--desktop-only" { continue }
+        let path = link_path(id)?
+        shell_link(path,false)?
+        out.push("$path\n")
+    }
+    out
+}

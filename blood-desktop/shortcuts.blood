@@ -3,6 +3,7 @@ namespace scriba_cli
 struct Shortcut { code: u32, mods: ui.Mods }
 
 fn shortcut(text: str, mac: bool) -> Option<Shortcut> {
+    if !mac && std.text.lower(text) == "printscreen" { return .Some(Shortcut { code: 44, mods: ui.Mods {} }) }
     let mods = ui.Mods {}
     let key = ""
     for part in std.text.lower(text).split("+") {
@@ -36,10 +37,12 @@ fn register_keys(mut host: ui.Window, d: Desk) -> bool needs { ui.WindowHost } {
     let success = true
     for i in 0..d.form.len() {
         let f = d.form[i]
-        if f.table != "ui" || (f.key != "hotkey" && f.key != "hotkey_split") { continue }
-        let id: u32 = if f.key == "hotkey" { 1 } else { 2 }
+        if f.table != "ui" || (f.key != "hotkey" && f.key != "hotkey_split" && f.key != "print_key") { continue }
+        let id: u32 = if f.key == "hotkey" { 1 } else if f.key == "print_key" { 3 } else { 2 }
         let _ = host.unregister_hotkey(id)
+        if id == 3 && d.session.is_none() { continue }
         let text = d.inputs[16+i].trim()
+        if id == 3 && flavor() == .Posix && text == "printscreen" { continue }
         if text.is_empty() { continue }
         if shortcut(text,flavor() == .Posix) is .Some(key) {
             if !host.register_hotkey(id,key.code,key.mods) { success = false }

@@ -51,6 +51,7 @@ fn note_markdown(meta: [u8], timeline: Timeline) -> str {
         let stamp = "${two(seconds/3600)}:${two(seconds/60%60)}:${two(seconds%60)}"
         out.push("\n**[$stamp] ${t.speaker}:** ${t.text}\n")
     }
+    for name in shot_files(meta) { out.push("\n![Captura](prints/$name)\n") }
     out
 }
 

@@ -1,0 +1,66 @@
+namespace scriba_cli
+
+extern service Screen {
+    fn screen(window: u64) -> u64 = "GetDC"
+    fn release(window: u64, dc: u64) -> i32 = "ReleaseDC"
+    fn memory(dc: u64) -> u64 = "CreateCompatibleDC"
+    fn close(dc: u64) -> i32 = "DeleteDC"
+    fn bitmap(dc: u64, w: i32, h: i32) -> u64 = "CreateCompatibleBitmap"
+    fn destroy(bitmap: u64) -> i32 = "DeleteObject"
+    fn select(dc: u64, image: u64) -> u64 = "SelectObject"
+    fn blit(dest: u64, x: i32, y: i32, w: i32, h: i32, src: u64, sx: i32, sy: i32, mode: u32) -> i32 = "BitBlt"
+    fn size(dc: u64, which: i32) -> i32 = "GetDeviceCaps"
+    fn pixels(dc: u64, bmp: u64, start: u32, rows: u32, @ptr mut data: [u8], @ptr mut header: [u32], usage: u32) -> i32 = "GetDIBits"
+}
+
+fn image_extension() -> str { "bmp" }
+
+fn bitmap_header(w: u32, h: u32) -> Vec<u8> {
+    let data = Vec.filled<u8>(54,0)
+    data[0] = 66
+    data[1] = 77
+    data[10] = 54
+    data[14] = 40
+    data[26] = 1
+    data[28] = 32
+    let size = 54+w*h*4
+    for i in 0..4u64 {
+        let shift = (8*i).to_u32()
+        data[2+i] = ((size >> shift)&255).to_u8()
+        data[18+i] = ((w >> shift)&255).to_u8()
+        data[22+i] = ((h >> shift)&255).to_u8()
+    }
+    data
+}
+
+fn capture_screen(path: str) needs { Screen, std.sys.Fs, std.sys.Process } fails { DbError } {
+    let screen = Screen.screen(0)
+    if screen == 0 { fail .Query }
+    defer { let _ = Screen.release(0,screen) }
+    let w = Screen.size(screen,8)
+    let h = Screen.size(screen,10)
+    if w <= 0 || h <= 0 || w.to_u64()*h.to_u64() > 67108864 { fail .Query }
+    let mem = Screen.memory(screen)
+    if mem == 0 { fail .Query }
+    defer { let _ = Screen.close(mem) }
+    let bmp = Screen.bitmap(screen,w,h)
+    if bmp == 0 { fail .Query }
+    defer { let _ = Screen.destroy(bmp) }
+    let old = Screen.select(mem,bmp)
+    if old == 0 { fail .Query }
+    let ok = Screen.blit(mem,0,0,w,h,screen,0,0,0x00cc0020)
+    let _ = Screen.select(mem,old)
+    if ok == 0 { fail .Query }
+    let info: Vec<u32> = [40,w.to_u32(),h.to_u32(),0x00200001,0,0,0,0,0,0,0]
+    let data = Vec.filled<u8>(54+4*w.to_u64()*h.to_u64(),0)
+    let header = bitmap_header(w.to_u32(),h.to_u32())
+    for i in 0..54u64 { data[i] = header[i] }
+    let end = data.len()
+    if Screen.pixels(mem,bmp,0,h.to_u32(),mut data[54..end],mut info,0) != h { fail .Query }
+    store_file(path,data)?
+}
+
+test "bitmap dimensions and payload size" {
+    let h = bitmap_header(1920,1080)
+    assert scriba.le32(h,2) == 8294454 && scriba.le32(h,18) == 1920 && scriba.le32(h,22) == 1080
+}

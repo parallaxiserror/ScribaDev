@@ -25,7 +25,7 @@ fn save_title(d: Desk) needs { Sql, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys
     let folder = d.board.rows[p.selected].folder.clone()
     let dir = profile()
     let root = recordings(dir,config(dir)?)?
-    if !meeting_folders(root)?.contains(folder) || exists(std.path.join(folder,".lock")) { fail .Query }
+    if !indexed_folder(root,folder) || exists(std.path.join(folder,".lock")) { fail .Query }
     let file = std.path.join(folder,"meta.json")
     let .Some(lock) = std.sys.Fs.try_lock_path(file) catch { _ => fail .Query } else { fail .Query }
     defer { lock.release() }
@@ -34,7 +34,7 @@ fn save_title(d: Desk) needs { Sql, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys
     let text = change_json(before,[quoted("title",p.title.trim()),quoted("client",p.client.trim())])?
     save_previous(file)?
     store_text(file,text)?
-    let _ = reindex(dir,root) catch { _ => {
+    index_change(dir,root,folder) catch { _ => {
         store_file(file,before)?
         fail .Query
     } }
@@ -81,7 +81,7 @@ fn note_browser(d: Desk, mut v: ui.View<Event>, t: Ink) {
                     v.button_styled("save","Salvar",t.btn,.SaveTitle)
                 }
                 v.row("actions",ui.Box { gap: 6.0 }) { mut v =>
-                    v.button_styled("ask","Perguntar à reunião",t.primary,.Open(p.selected))
+                    v.button_styled("ask","Perguntar à reunião",t.primary,.Ask(p.selected))
                     v.button_styled("note","Abrir nota",t.btn,.Open(p.selected))
                 }
                 v.text("people","›   Presentes (${d.board.rows[p.selected].people}) — quem é cada voz, segundo a IA",t.accent)

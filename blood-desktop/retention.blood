@@ -1,0 +1,134 @@
+namespace scriba_cli
+
+// Use a recoverable, per-recording quarantine on the same volume. Never
+// recursively delete user content, follow links, or move the export directory.
+fn known_output(name: str) -> bool {
+    let base = if name.ends_with(".bak") { name[0..name.len()-4].clone() } else { name.clone() }
+    for file in ["mic.wav","mic.opus","mic.flac","mic.live.jsonl","loopback.wav","loopback.opus","loopback.flac",
+        "loopback.live.jsonl","notas.md","resumo.md","transcript.json","voices.json","process.log","pipeline.log","state.json","meta.json"] {
+        if base == file { return true }
+    }
+    false
+}
+
+fn within(base: str, path: str) -> bool needs { std.sys.Fs } {
+    if !std.path.is_abs_in(flavor(),base) || !std.path.is_abs_in(flavor(),path) { return false }
+    let root = std.path.normalize_in(flavor(),base)
+    let dir = std.path.normalize_in(flavor(),path)
+    loop {
+        let st = std.sys.Fs.lstat(dir) catch { _ => return false }
+        if st.kind != .Dir { return false }
+        if root == dir { return true }
+        let parent = std.path.parent_in(flavor(),dir) catch { _ => return false }
+        if parent == dir { return false }
+        dir = parent
+    }
+}
+
+fn eligible(folder: str, exports: str, meta: [u8], days: i64) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    if days <= 0 || value(meta,"status") != "done" || within(exports,folder) { return false }
+    let stamp = value(meta,"ended_at")
+    if stamp.is_empty() { stamp = value(meta,"started_at") }
+    let .Some(start) = origin_time(stamp) else { return false }
+    if (std.sys.Clock.wall().ns/1000000-start.utc_ms)/86400000 < days { return false }
+    let note = value(meta,"export_path")
+    if !std.path.is_abs_in(flavor(),note) || !std.text.lower(note).ends_with(".md") { return false }
+    let parent = std.path.parent_in(flavor(),note) catch { _ => return false }
+    if !within(exports,parent) || within(folder,parent) { return false }
+    let info = std.sys.Fs.lstat(note) catch { _ => return false }
+    if info.kind != .File || info.len == 0 { return false }
+    let entries = std.sys.Fs.list(folder) catch { _ => return false }
+    let transcript = false
+    let md = false
+    for entry in entries {
+        if entry.name == ".meta.json.lock" && entry.kind == .File { continue }
+        if entry.name == "prints" && entry.kind == .Dir { continue }
+        if entry.kind != .File || !known_output(entry.name) { return false }
+        if entry.name == "transcript.json" { transcript = true }
+        if entry.name == "notas.md" { md = true }
+    }
+    transcript && md
+}
+
+fn retire(folder: str, before: [u8], dest: str) needs { std.sys.Fs } fails { DbError } {
+    if exists(dest) || exists(std.path.join(folder,".lock")) { fail .Query }
+    let meta = std.path.join(folder,"meta.json")
+    let .Some(lock) = std.sys.Fs.try_lock_path(meta) catch { _ => fail .Query } else { fail .Query }
+    defer { lock.release() }
+    if read_object(meta)? != before { fail .Query }
+    std.sys.Fs.create_dir(dest) catch { _ => fail .Query }
+    let moved = Vec.new<str>()
+    errdefer {
+        for name in moved.clone() {
+            let original = std.path.join(folder,name)
+            if !exists(original) { std.sys.Fs.rename(std.path.join(dest,name),original) catch { _ => () } }
+        }
+    }
+    let names = std.sys.Fs.list(folder) catch { _ => fail .Query }
+    for item in names {
+        if item.name == "meta.json" || !known_output(item.name) { continue }
+        let file = std.path.join(folder,item.name)
+        let st = std.sys.Fs.lstat(file) catch { _ => fail .Query }
+        if st.kind != .File { fail .Query }
+        std.sys.Fs.rename(file,std.path.join(dest,item.name)) catch { _ => fail .Query }
+        moved.push(item.name.clone())
+    }
+    if exists(std.path.join(folder,".lock")) || read_object(meta)? != before { fail .Query }
+    std.sys.Fs.rename(meta,std.path.join(dest,"meta.json")) catch { _ => fail .Query }
+}
+
+fn purge(args: Vec<str>) -> Output needs { Sql, std.sys.FsSys, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { DbError } {
+    let dir = profile()
+    let cfg = config(dir)?
+    let days: i64 = 30
+    if cfg.get_table("audio") is .Some(table) { days = table.get_int("retention_days") ?? 30 }
+    let dry = false
+    let custom = false
+    let usage = Output { code: 2, text: "Uso: scribadev purge [--days N] [--dry-run]\n" }
+    let i: u64 = 1
+    while i < args.len() {
+        let arg = args[i]
+        if arg == "--dry-run" { dry = true }
+        else if !custom && (arg.starts_with("--days=") || arg == "--days") {
+            let token = ""
+            if arg == "--days" {
+                i += 1
+                if i >= args.len() { return usage }
+                token = args[i].clone()
+            } else { token = arg[7..arg.len()].clone() }
+            days = std.num.parse_i64(token) catch { _ => return usage }
+            if days < 0 { return usage }
+            custom = true
+        } else { return usage }
+        i += 1
+    }
+    let root = recordings(dir,cfg)?
+    let exports = ""
+    if cfg.get_table("output") is .Some(out) { exports = out.get_str("export_dir") ?? "" }
+    if exports.is_empty() { exports = std.path.join(dir,"Notas") }
+    let .Some(base) = expand_home(exports) else { fail .Query }
+    let result = ""
+    let count: u64 = 0
+    if days > 0 && valid_dir(root) && valid_dir(base) && !within(base,root) {
+        for folder in meeting_folders(root)? {
+            if folder == root || !indexed_folder(root,folder) { continue }
+            let data = read_object(std.path.join(folder,"meta.json")) catch { _ => continue }
+            if !eligible(folder,base,data,days) { continue }
+            let dest = std.path.join(folder,".scriba-retention-${std.sys.Clock.now()}")
+            if dry { result.push("$folder\n") }
+            else { retire(folder,data,dest)?
+                result.push("$dest\n")
+            }
+            count += 1
+        }
+        if !dry && count > 0 { let _ = reindex(dir,root)? }
+    }
+    let action = if dry { "elegíveis para arquivamento" } else { "arquivadas localmente, sem exclusão permanente" }
+    result.push("$count gravação(ões) $action (retenção: $days dias)\n")
+    Output { text: result }
+}
+
+test "only recognized artifacts are retired" {
+    assert known_output("mic.live.jsonl") && known_output("notas.md.bak")
+    assert !known_output(".lock") && !known_output("meu.md") && !known_output("mic.wav.bak.bak")
+}

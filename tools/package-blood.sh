@@ -37,6 +37,7 @@ for file in "$contents"/Frameworks/*.dylib; do
     done < <(otool -L "$file" | tail -n +2)
     codesign --force --sign - "$file"
 done
+ln -s ScribaDevApp "$contents/MacOS/scribadev"
 for file in "$contents"/MacOS/* "$contents"/Frameworks/*.dylib; do
     test "$(lipo -archs "$file")" = arm64
     if otool -L "$file" | grep -Eq '(Qt[A-Z]|scriba_desktop|/opt/homebrew/|/usr/local/)'; then
@@ -44,7 +45,7 @@ for file in "$contents"/MacOS/* "$contents"/Frameworks/*.dylib; do
         exit 1
     fi
 done
-codesign --force --sign - "$contents/MacOS/scribadev"
+
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
 export HOME="$(cd "$stage" && pwd)/profile"

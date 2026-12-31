@@ -8,7 +8,7 @@ struct Meeting {
     minutes: i64
     people: i64
 }
-struct TaskRow { folder: str, detail: str, key: str }
+struct TaskRow { folder: str, detail: str, key: str, client: str }
 struct Dashboard {
     total: i64 = 0
     clients: i64 = 0
@@ -17,7 +17,7 @@ struct Dashboard {
     tasks: Vec<TaskRow> = []
 }
 
-fn dashboard(dir: str, term: str, limit: i64) -> Dashboard needs { Sql, std.Unsafe, std.sys.Fs } fails { DbError } {
+fn dashboard(dir: str, term: str, limit: i64, group: u64) -> Dashboard needs { Sql, std.Unsafe, std.sys.Fs } fails { DbError } {
     let path = std.path.join(dir,"index.db")
     if !exists(path) { return Dashboard {} }
     let db = database(path,1)?
@@ -44,10 +44,13 @@ fn dashboard(dir: str, term: str, limit: i64) -> Dashboard needs { Sql, std.Unsa
         value.rows.push(Meeting { title: column(rows,0)?, client: column(rows,1)?, start: column(rows,2)?,
             minutes: Sql.integer(rows,3)/60, folder: column(rows,4)?, people: Sql.integer(rows,5) })
     }
-    let tasks = prepare(db,"SELECT m.folder,a.text,a.key FROM action_items a JOIN meetings m ON a.meeting_id=m.id WHERE a.state='open' ORDER BY m.started_at DESC,a.position LIMIT 1000")?
+    if limit > 5 { return value }
+    let clause = if group == 1 { " AND upper(a.label)='BLOQUEANTE'" } else { "" }
+    let tasks = prepare(db,"SELECT m.folder,a.text,a.key,m.client FROM action_items a JOIN meetings m ON a.meeting_id=m.id WHERE a.state=?$clause ORDER BY m.started_at DESC,a.position LIMIT 1000")?
+    bind(tasks,1,["open","open","done","dismissed","archived"][group])?
     defer { let _ = Sql.finalize(tasks) }
     while next(tasks)? {
-        value.tasks.push(TaskRow { folder: column(tasks,0)?, detail: column(tasks,1)?, key: column(tasks,2)? })
+        value.tasks.push(TaskRow { folder: column(tasks,0)?, detail: column(tasks,1)?, key: column(tasks,2)?, client: column(tasks,3)? })
     }
     value
 }
@@ -58,17 +61,17 @@ fn display_time(start: str) -> str {
     "${start[8..10]}/${start[5..7]}/${start[0..4]} - ${start[11..16]}"
 }
 
-fn complete_task(row: TaskRow) needs { std.sys.Fs, std.sys.FsSys, std.sys.Env, std.sys.Clock, Sql, std.Unsafe } fails { DbError } {
+fn update_task(row: TaskRow, state: str) needs { std.sys.Fs, std.sys.FsSys, std.sys.Env, std.sys.Clock, Sql, std.Unsafe } fails { DbError } {
     let cfg = config(profile())?
     let root = recordings(profile(),cfg)?
-    if !meeting_folders(root)?.contains(row.folder) { fail .Query }
+    if !indexed_folder(root,row.folder) { fail .Query }
     let path = std.path.join(row.folder,".actions.json")
     let before = if exists(path) { read_object(path)? } else { std.bytes.of_str("{}") }
-    let json = change_json(before,[quoted(row.key,"done")])?
+    let json = change_json(before,[quoted(row.key,state)])?
     let db = database(std.path.join(profile(),"index.db"),2)?
     defer { let _ = Sql.close(db) }
     exec(db,"BEGIN IMMEDIATE")?
-    execute_row(db,"UPDATE action_items SET state='done' WHERE key=? AND meeting_id=(SELECT id FROM meetings WHERE folder=?)",[row.key.clone(),row.folder.clone()])?
+    execute_row(db,"UPDATE action_items SET state=? WHERE key=? AND meeting_id=(SELECT id FROM meetings WHERE folder=?)",[state.clone(),row.key.clone(),row.folder.clone()])?
     store_text(path,json)?
     exec(db,"COMMIT") catch { _ => {
         store_file(path,before)?

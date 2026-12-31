@@ -1,0 +1,14 @@
+namespace scriba_cli
+
+extern service Screen {
+    fn release(ref: u64) = "CFRelease"
+}
+
+fn image_extension() -> str { "png" }
+
+fn capture_screen(path: str) needs { Screen, std.sys.Fs, std.sys.Process } fails { DbError } {
+    let cmd = std.sys.command("/usr/sbin/screencapture")
+    cmd.args = ["-x","-m","-t","png",path.clone()]
+    let r = std.sys.run_bytes(cmd,8192) catch { _ => fail .Query }
+    if r.status != (.Code { code: 0 }) || !exists(path) { fail .Query }
+}

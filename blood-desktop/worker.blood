@@ -14,8 +14,9 @@ fn background(args: Vec<str>) -> Output needs { std.sys.Process } {
     let error = Output { text: "Falha ao executar a operação.", code: 1 }
     let exe = std.sys.Process.self_path() catch { _ => return error }
     let cmd = std.sys.command(exe)
-    if args.len() == 3 && args[0] == "chat" {
+    if args.len() == 3 && (args[0] == "chat" || args[0] == "chat-summary") {
         cmd.args = ["chat",args[1].clone()]
+        if args[0] == "chat-summary" { cmd.args.push("--summary-only") }
         let reply = send_request(cmd,args[2]) catch { _ => return Output { text: "Falha no chat. Confira o provedor e as credenciais.", code: 1 } }
         return Output { text: reply }
     }

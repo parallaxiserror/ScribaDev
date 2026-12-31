@@ -1,0 +1,83 @@
+namespace scriba_cli
+
+fn with_shot(before: [u8], path: str, seconds: f64) -> str fails { DbError } {
+    let list = Vec.new<str>()
+    let obj = std.json.Cursor.new(before)
+    if (try obj.field("screenshots")) is .Ok(src) {
+        let entries = src
+        loop {
+            let .Some(item) = entries.next_elem() catch { _ => fail .Query } else { break }
+            let bytes = item.raw() catch { _ => fail .Query }
+            list.push(std.text.from_utf8_slice(bytes) catch { _ => fail .Query })
+        }
+    }
+    list.push(change_json(std.bytes.of_str("{}"),[quoted("file",path),decimal("offset_seconds",seconds)])?.trim())
+    change_json(before,[Property { key: "screenshots", raw: "[${std.text.join(list,",")}]" }])?
+}
+
+// Only an explicit click or the recording shortcut can request a screenshot.
+fn save_shot(s: Session) needs { Screen, std.sys.Clock, std.sys.Process, std.sys.Fs } fails { DbError } {
+    let offset = elapsed(s.start)
+    let n = offset.to_i64()
+    let relative = "prints/print-${two(n/3600)}h${two(n/60%60)}m${two(n%60)}s_${(offset*1000.0).to_u64()}.${image_extension()}"
+    let folder = std.path.join(s.folder,"prints")
+    std.sys.Fs.make_dir_all(folder) catch { _ => fail .Query }
+    let info = std.sys.Fs.lstat(folder) catch { _ => fail .Query }
+    let path = std.path.join(s.folder,relative)
+    if info.kind != .Dir || exists(path) { fail .Query }
+    let meta = std.path.join(s.folder,"meta.json")
+    let .Some(lock) = std.sys.Fs.try_lock_path(meta) catch { _ => fail .Query } else { fail .Query }
+    defer { lock.release() }
+    let updated = with_shot(read_object(meta)?,relative,offset)?
+    capture_screen(path)?
+    store_text(meta,updated)?
+}
+
+test "screenshots preserve prior metadata and offsets" {
+    let a = with_shot(std.bytes.of_str("{\"title\":\"A\"}"),"prints/a.png",1.25) catch { _ => "" }
+    let b = with_shot(std.bytes.of_str(a),"prints/b.png",2.0) catch { _ => "" }
+    assert b.contains("prints/a.png") && b.contains("prints/b.png") && b.contains("1.25") && b.contains("title")
+}
+
+fn shot_files(meta: [u8]) -> Vec<str> {
+    let paths = Vec.new<str>()
+    let entries = std.json.Cursor.new(meta).field("screenshots") catch { _ => return paths }
+    loop {
+        let .Some(entry) = entries.next_elem() catch { _ => break } else { break }
+        let path = entry.str_or("file","") catch { _ => continue }
+        if !path.starts_with("prints/") || path.len() < 12 || path.contains("..") { continue }
+        let name = path[7..path.len()].clone()
+        let valid = true
+        for ch in name.chars() {
+            if !(ch >= 48 && ch <= 57 || ch >= 65 && ch <= 90 || ch >= 97 && ch <= 122 || ch == 46 || ch == 45 || ch == 95) { valid = false }
+        }
+        let lower = std.text.lower(name)
+        if valid && (lower.ends_with(".png") || lower.ends_with(".bmp") || lower.ends_with(".jpg") || lower.ends_with(".jpeg")) { paths.push(name) }
+    }
+    paths
+}
+
+fn export_shots(folder: str, dest: str, file: str, meta: [u8], source: str) -> str needs { std.sys.Fs } fails { DbError } {
+    let files = shot_files(meta)
+    if files.is_empty() { return source.clone() }
+    let from = std.path.join(folder,"prints")
+    let to = std.path.join(dest,"${file}_prints")
+    let text = source.clone()
+    for name in files {
+        if !text.contains("](prints/$name)") { continue }
+        let src = std.path.join(from,name)
+        let path = std.path.join(to,name)
+        let dir = std.sys.Fs.lstat(from) catch { _ => fail .Query }
+        let item = std.sys.Fs.lstat(src) catch { _ => fail .Query }
+        if dir.kind != .Dir || item.kind != .File { fail .Query }
+        std.sys.Fs.make_dir_all(to) catch { _ => fail .Query }
+        let out = std.sys.Fs.lstat(to) catch { _ => fail .Query }
+        if out.kind != .Dir { fail .Query }
+        if exists(path) {
+            let old = std.sys.Fs.lstat(path) catch { _ => fail .Query }
+            if old.kind != .File || old.len != item.len { fail .Query }
+        } else { let _ = std.sys.Fs.copy_file(src,path) catch { _ => fail .Query } }
+        text = text.replace("](prints/$name)","](<${file}_prints/$name>)")
+    }
+    text
+}

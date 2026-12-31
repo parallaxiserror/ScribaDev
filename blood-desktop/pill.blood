@@ -1,0 +1,39 @@
+namespace scriba_cli
+
+fn overlay_enabled(d: Desk) -> bool {
+    for i in 0..d.form.len() {
+        if d.form[i].table == "ui" && d.form[i].key == "overlay" { return d.inputs[i+16] == "true" }
+    }
+    false
+}
+
+fn pill(d: Desk, mut v: ui.View<Event>, t: Ink, active: bool) {
+    v.row("pill",ui.Box { h: .Fill, w: .Fill, style: t.pill, gap: 4.0, align: .Center }) { mut v =>
+        v.key(.Hotkey(1),ui.Mods {},.Record)
+        v.key(.Hotkey(2),ui.Mods {},.Restart)
+        v.key(.Hotkey(3),ui.Mods {},.Shot)
+        v.key(.Escape,ui.Mods {},.Compact)
+        if active {
+            v.text("red","●",t.error)
+            v.text("timer","${two(d.timer/60)}:${two(d.timer%60)}",t.h)
+            v.space()
+            v.button_box("minus","−",.Fixed(22.0),.Fixed(30.0),t.gear,.Count(-1))
+            v.text("count",if d.speakers == 0 { "A" } else { "${d.speakers}" },t.h)
+            v.button_box("plus","+",.Fixed(22.0),.Fixed(30.0),t.gear,.Count(1))
+            v.button_box("shot",if d.timer-d.last_shot < 3 { "✓" } else { "▣" },.Fixed(30.0),.Fixed(30.0),t.gear,.Shot)
+            v.button_box("split","✂",.Fixed(28.0),.Fixed(30.0),t.gear,.Restart)
+            v.button_box("stop","□",.Fixed(28.0),.Fixed(30.0),t.gear,.Record)
+        } else if !d.message.is_empty() && !d.busy {
+            v.text("notice","●",t.error)
+            v.text("message",d.message,t.h)
+            v.space()
+        } else if d.busy {
+            v.text("busy","●  Processando…",t.warning)
+            v.space()
+        } else {
+            v.button_styled("record","◉  Gravar reunião",t.gear,.Record)
+            v.space()
+        }
+        v.button_box("expand","↗",.Fixed(26.0),.Fixed(30.0),t.gear,.Compact)
+    }
+}

@@ -2,6 +2,7 @@ namespace scriba_cli
 
 @derive(Copy)
 struct Ink {
+    pill: ui.StyleId
     console: ui.StyleId
     error: ui.StyleId
     warning: ui.StyleId
@@ -55,6 +56,7 @@ fn palette(d: Desk, mut v: ui.View<Event>) -> Ink {
         else if d.panel == .Log { ui.Insets.xy(12.0,8.0) }
         else if d.panel == .Settings || d.panel == .Notes { ui.Insets.xy(14.0,10.0) } else { ui.Insets.xy(18.0,14.0) }
     Ink {
+        pill: v.style(ui.Style { bg: .Some(surface), radius: 22.0, pad: ui.Insets.xy(12.0,5.0), border: .Some(border), border_w: 1.0 }),
         console: v.style(ui.Style { bg: .Some(hue(values,"code_bg")), ..panel }),
         error: v.style(ui.Style { color: .Some(hue(values,"code_err")), ..label }),
         warning: v.style(ui.Style { color: .Some(hue(values,"warn")), ..label }),
@@ -125,7 +127,9 @@ fn home(d: Desk, mut v: ui.View<Event>, t: Ink) {
         } else if d.monitor.current.name.is_empty() { v.text("status","   ●     Nenhuma ligação em andamento",t.muted) }
         else { v.text("status","●    ${d.monitor.current.name} em andamento",t.accent) }
         v.space()
-        if d.session.is_some() { v.button_styled("restart","Nova call",t.btn,.Restart) }
+        if d.session.is_some() {
+            v.button_styled("shot","Print",t.btn,.Shot)
+            v.button_styled("restart","Nova call",t.btn,.Restart) }
         v.button_box("audio",if d.session.is_some() { "■  Parar" } else { "◉ Gravar agora" },.Fixed(124.0),.Fixed(30.0),t.primary,.Record)
     }
     v.row("stats",ui.Box { align: .Center, gap: 20.0, style: t.box, h: .Fixed(34.0) }) { mut v =>
@@ -134,6 +138,12 @@ fn home(d: Desk, mut v: ui.View<Event>, t: Ink) {
         v.text("clients","${d.board.clients} clientes",t.normal)
     }
     v.scroll("body",ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+        if d.session.is_some() && !d.live_text.is_empty() {
+            v.col("preview",ui.Box { style: t.box, gap: 6.0 }) { mut v =>
+                v.text("title","Transcrição ao vivo",t.accent)
+                for i in 0..d.live_text.len() { v.text_box("segment-$i",d.live_text[i],.Fill,.Hug,t.normal) }
+            }
+        }
         v.col("recent",ui.Box { style: t.card, gap: 6.0 }) { mut v =>
             v.row("bar",ui.Box { align: .Center }) { mut v =>
                 v.text("title","Notas · reuniões recentes",t.h)
@@ -142,9 +152,9 @@ fn home(d: Desk, mut v: ui.View<Event>, t: Ink) {
             }
             meetings(d,mut v,t)
         }
-        v.text("label","Minhas pendências",t.h)
+        v.button_styled("label","Minhas pendências  ›",t.gear,.Dialog("pending"))
         if d.board.tasks.is_empty() { v.text("none","Nada pendente por aqui. ✓",t.muted) }
-        for i in 0..d.board.tasks.len() {
+        for i in 0..std.num.min(d.board.tasks.len(),5) {
             v.row_ix(i,ui.Box { gap: 8.0, align: .Center }) { mut v =>
                 v.button_styled("check","✓",t.btn,.Complete(i))
                 v.text("task",d.board.tasks[i].detail,t.normal)
@@ -155,6 +165,7 @@ fn home(d: Desk, mut v: ui.View<Event>, t: Ink) {
         v.text("services","  〉   Serviços",t.accent)
         v.on_click(.Go(.Services))
         v.space()
+        v.button_styled("compact","Modo compacto",t.gear,.Compact)
         if d.hours { v.button_styled("times","Apontamentos",t.btn,.Go(.Hours)) }
     }
 }

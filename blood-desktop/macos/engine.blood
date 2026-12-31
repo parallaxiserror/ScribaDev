@@ -47,3 +47,7 @@ fn ram_gb() -> f64 needs { Capacity } {
     if Capacity.memory(c"hw.memsize",mut bytes,mut size,0,0) != 0 || size != 8 { return 0.0 }
     bytes.to_f64()/1073741824.0
 }
+
+fn probe_acceleration(dir: str, device: u64) -> i32 needs { Platform, Decoder, Library } {
+    Decoder.device(device,terminated(""))
+}

@@ -84,7 +84,10 @@ fn read_fields(mut d: Desk, cfg: toml.Value) {
             } else if field.kind == "int" || field.kind == "float" {
                 if table.get_int(field.key) is .Some(n) { text = "$n" }
                 else if table.get_float(field.key) is .Some(x) { text = std.json.encode(x) }
-            } else if field.kind != "secret" {
+            } else if field.kind == "secret" {
+                // Never put existing key material in the editable field state.
+                text = ""
+            } else {
                 text = table.get_str(field.key) ?? text.clone()
             }
         }
@@ -105,7 +108,12 @@ fn format_settings(d: Desk, source: str) -> str fails { DbError } {
         let f = d.form[i]
         let key = "${f.table}.${f.key}"
         let value = d.inputs[16+i]
-        if value == d.original[16+i] || f.kind == "secret" { continue }
+        if value == d.original[16+i] { continue }
+        if f.kind == "secret" {
+            if !value.starts_with("dpapi:") && !value.starts_with("keychain:") { fail .Query }
+            text = toml.set_string_with(text,key,value,.V1_0) catch { _ => fail .Query }
+            continue
+        }
         if f.kind == "text" {
             text = toml.set_string_with(text,key,value,.V1_0) catch { _ => fail .Query }
         } else {
@@ -142,7 +150,11 @@ fn settings_fields(d: Desk, mut v: ui.View<Event>, t: Ink) {
             let mark = if on { "☑" } else { "☐" }
             v.button_styled("check-$i","$mark  ${field.label}",t.btn,.Edit(i+16,if on { "false" } else { "true" }))
         } else if field.kind == "secret" {
-            v.text("secret-$i","Chave da API · preservada no perfil",t.muted)
+            v.row_ix(i+16,ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                let pending = d.inputs[i+16] != d.original[i+16]
+                v.text_box("secret",if pending { "Chave protegida · clique em Salvar" } else { "Chave da API · valor oculto" },.Fill,.Hug,t.muted)
+                v.button_styled("paste","Colar e proteger chave",t.btn,.StoreKey(i))
+            }
         } else {
             v.row_ix(i+16,ui.Box { gap: 8.0, align: .Center }) { mut v =>
                 v.text_box("label",field.label,.Fixed(214.0),.Hug,t.normal)
@@ -173,4 +185,36 @@ test "setup writes a new profile and preserves custom settings and secrets" {
         if d.form[i].key == "cpu_threads" { d.inputs[i+16] = "-1" }
     }
     assert (try format_settings(d,next)).is_err()
+}
+
+fn store_pasted_key(mut d: Desk, host: u64, i: u64) needs { ui.WindowHost, Secrets, Platform, std.Unsafe, std.sys.Clock } fails { DbError } {
+    if d.panel != .Settings || i >= d.form.len() || d.form[i].kind != "secret" || d.form[i].tab != d.tab { fail .Query }
+    let .Some(value) = ui.engine.host_clipboard_read(host) else { fail .Query }
+    let key = value.trim()
+    if key.is_empty() || key.len() > 4096 { fail .Query }
+    for pos in 0..key.len() {
+        if key.byte(pos) <= 32 || key.byte(pos) >= 127 { fail .Query }
+    }
+    d.inputs[16+i] = protect_key(key,d.form[i].key)?
+}
+
+test "settings refuse plaintext key assignment and preserve untouched secrets" {
+    let d = fresh()
+    let source = "[whisper]\ncloud_api_key = 'existing'\n"
+    let cfg = toml.parse(source) catch { _ => { assert false
+        return
+    } }
+    read_fields(mut d,cfg)
+    for i in 0..d.form.len() {
+        if d.form[i].key == "cloud_api_key" {
+            assert d.inputs[i+16].is_empty()
+            assert (format_settings(d,source) catch { _ => "" }).contains("existing")
+            d.inputs[i+16] = "must-not-be-written"
+            assert (try format_settings(d,source)).is_err()
+            d.inputs[i+16] = "keychain:test"
+            assert (format_settings(d,source) catch { _ => "" }).contains("keychain:test")
+            return
+        }
+    }
+    assert false
 }

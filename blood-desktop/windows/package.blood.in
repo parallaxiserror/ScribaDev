@@ -10,7 +10,7 @@ Package {
     ]
     ffi: Ffi {
         symbols: ["SendMessageW","CreateWindowExW","DestroyWindow","SetWindowSubclass","DefSubclassProc","scriba_tray_message","CreatePopupMenu","AppendMenuW","DestroyMenu","SetForegroundWindow","GetCursorPos","TrackPopupMenu","Shell_NotifyIconW","GetModuleHandleW","LoadIconW","SetWindowLongPtrW","PostMessageW","sqlite3_*","scriba_*","CoInitializeEx","CoUninitialize","CoCreateInstance","GetDC","ReleaseDC","CreateCompatibleDC","DeleteDC","CreateCompatibleBitmap","DeleteObject","SelectObject","BitBlt","GetDeviceCaps","GetDIBits","GetModuleFileNameW","LoadLibraryExW","GetProcAddress","GetCommandLineW",
-            "CommandLineToArgvW","LocalFree","SHGetFolderPathW","GetSystemPowerStatus","CreateFileW","CloseHandle","FreeLibrary","FindWindowExW","IsWindowVisible","GetWindowThreadProcessId","GetWindowTextW","OpenProcess","QueryFullProcessImageNameW","LocalAlloc","CryptUnprotectData","GlobalMemoryStatusEx","@indirect","fflush"]
+            "CommandLineToArgvW","LocalFree","SHGetFolderPathW","GetSystemPowerStatus","CreateFileW","CloseHandle","FreeLibrary","FindWindowExW","IsWindowVisible","GetWindowThreadProcessId","GetWindowTextW","OpenProcess","QueryFullProcessImageNameW","LocalAlloc","CryptProtectData","CryptUnprotectData","GlobalMemoryStatusEx","@indirect","fflush"]
         windows: Link { libs: ["comctl32","winsqlite3","kernel32","shell32","user32","crypt32","gdi32","ole32"] }
     }
 }

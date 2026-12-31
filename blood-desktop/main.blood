@@ -389,7 +389,14 @@ pub fn main() -> u8 {
                     if state.session.is_some() { startup.after(std.time.millis(1000),.Tick) }
                     move startup
                 }
+                let shell_id = host.host_handle()
                 host.run_with(mut scene,mut d,16,draw) { mut state, move e, move cmds =>
+                    if e is .StoreKey(i) {
+                        if (try store_pasted_key(mut state,shell_id,i)).is_err() {
+                            state.message = "Não foi possível proteger a chave. Confira o valor copiado e as permissões."
+                        } else { state.message = "Chave protegida. Salve as configurações para aplicar." }
+                        return move cmds
+                    }
                     if e is .CheckUpdate {
                         if state.busy || state.session.is_some() {
                             cmds.after(std.time.millis(60000),.CheckUpdate)

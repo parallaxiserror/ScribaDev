@@ -4,6 +4,7 @@ namespace scriba_cli
 enum Panel { Chat, Editor, Author, Home, Notes, Read, People, Hours, Add, Settings, Log, Setup, Services, Transcribe }
 
 enum Event {
+    StoreKey(u64)
     CheckUpdate
     SearchNotes(u64)
     Maintenance
@@ -221,6 +222,7 @@ fn handle(mut d: Desk, move e: Event) needs { Screen, Voices, Power, Tiny, Libra
     match move e {
         .SearchNotes(n) => { if n != d.generation || d.panel != .Notes { return } }
         .CheckUpdate => return
+        .StoreKey(_) => return
         .Maintenance => return
         .Recoveries => {
             if d.session.is_some() || d.busy { d.message = "Encerre a gravação ou tarefa antes de recuperar."
@@ -469,6 +471,11 @@ fn handle(mut d: Desk, move e: Event) needs { Screen, Voices, Power, Tiny, Libra
         }
         .Go(panel) => {
             d.dialog = ""
+            if d.panel == .Settings && panel != .Author {
+                for i in 0..d.form.len() {
+                    if d.form[i].kind == "secret" { d.inputs[16+i] = d.original[16+i].clone() }
+                }
+            }
             if panel == .Notes || panel == .Hours || panel == .Settings || panel == .Author || panel == .Chat || panel == .Editor || panel == .Home && d.panel != .Home { d.reopen = true }
             if panel == .People {
                 d.roster = roster(d.folder) catch { _ => {

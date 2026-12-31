@@ -9,7 +9,7 @@ Package {
     ]
     ffi: Ffi {
         symbols: ["objc_getClass","sel_registerName","objc_allocateClassPair","objc_registerClassPair","objc_disposeClassPair","class_addMethod","objc_msgSend","scriba_tray_action","sqlite3_*","scriba_*","_NSGetArgc","_NSGetArgv","_NSGetExecutablePath","realpath",
-            "dlopen","dlsym","IOPSCopyPowerSourcesInfo","IOPSGetProvidingPowerSourceType","CFRelease","CFStringGetCString","dlclose","AXIsProcessTrusted","AXUIElementCreateApplication","AXUIElementSetMessagingTimeout","AXUIElementCopyAttributeValue","CFStringCreateWithCString","CFGetTypeID","CFArrayGetTypeID","CFStringGetTypeID","CFArrayGetCount","CFArrayGetValueAtIndex","SecKeychainFindGenericPassword","SecKeychainItemFreeContent","sysctlbyname","@indirect","fflush"]
+            "dlopen","dlsym","IOPSCopyPowerSourcesInfo","IOPSGetProvidingPowerSourceType","CFRelease","CFStringGetCString","dlclose","AXIsProcessTrusted","AXUIElementCreateApplication","AXUIElementSetMessagingTimeout","AXUIElementCopyAttributeValue","CFStringCreateWithCString","CFGetTypeID","CFArrayGetTypeID","CFStringGetTypeID","CFArrayGetCount","CFArrayGetValueAtIndex","SecKeychainFindGenericPassword","SecKeychainAddGenericPassword","SecKeychainItemFreeContent","sysctlbyname","@indirect","fflush"]
         macos: Link { libs: ["sqlite3","objc"], frameworks: ["ApplicationServices","Security","IOKit","CoreFoundation"] }
     }
 }

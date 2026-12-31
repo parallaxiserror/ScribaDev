@@ -109,7 +109,7 @@ fn stream_preview(folder: str, test_model: str)
     let s = speech_settings(args)?
     if s.cloud || s.model.is_empty() { fail .Model }
     s.threads = if s.threads > 0 { std.num.min(s.threads,3) } else { 2 }
-    let b = backend()?
+    let b = speech_backend(s)?
     defer { let _ = Library.unload(b.lib) }
     let m = if s.compact { load_tiny(s,b.cores)? } else { Compact {} }
     defer { close_tiny(m) }

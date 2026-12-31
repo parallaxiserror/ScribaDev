@@ -32,6 +32,14 @@ struct Backend {
 }
 
 fn backend() -> Backend needs { Platform, Decoder, Library } fails { SpeechError } {
+    open_backend(true)?
+}
+
+fn speech_backend(s: Speech) -> Backend needs { Platform, Decoder, Library } fails { SpeechError } {
+    open_backend(!s.cloud && !s.compact && s.device != "cpu")?
+}
+
+fn open_backend(probe: bool) -> Backend needs { Platform, Decoder, Library } fails { SpeechError } {
     let dir = app_dir()
     let lib = load_engine(dir)
     if lib == 0 { fail .Engine }
@@ -43,7 +51,7 @@ fn backend() -> Backend needs { Platform, Decoder, Library } fails { SpeechError
     let infer = Platform.symbol(lib,c"scriba_infer")
     let segment = Platform.symbol(lib,c"scriba_segment")
     if device == 0 || cores == 0 || open == 0 || close == 0 || infer == 0 || segment == 0 { fail .Engine }
-    let gpu = Decoder.device(device,terminated(std.path.join(dir,"cuda/ggml-cuda.dll")))
+    let gpu = if probe { probe_acceleration(dir,device) } else { 0 }
     Backend { lib, codec: Platform.symbol(lib,c"scriba_codec_open"), read: Platform.symbol(lib,c"scriba_codec_read"),
         release: Platform.symbol(lib,c"scriba_codec_close"), open, close, infer, segment, available: if gpu == 1 { "cuda" } else if gpu == 2 { "metal" } else { "cpu" },
         cores: Decoder.cores(cores) }

@@ -20,7 +20,7 @@ fn heading(panel: Panel) -> str {
 }
 
 fn preferences(d: Desk, mut v: ui.View<Event>, t: Ink) {
-    v.scroll("sections",ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+    v.scroll("sections",ui.Box { h: .Fill, gap: if d.tab == 0 { 6.0 } else { 12.0 } }) { mut v =>
         let tabs = ["Gravação","Transcrição","Vocabulário","IA","Detecção","Pastas","Aparência","Apontamento","Sobre"]
         if d.panel == .Settings {
             let count: u64 = if v.width() >= 742.0*d.zoom.to_f32() { 9 } else if d.zoom > 1.2 { 3 } else { 5 }
@@ -31,7 +31,7 @@ fn preferences(d: Desk, mut v: ui.View<Event>, t: Ink) {
                     }
                 }
             }
-            if d.tab == 0 { v.text("group","Áudio",t.muted) }
+            if d.tab == 0 { audio_settings(d,mut v,t) }
         }
         if d.tab == 6 {
             v.text("appearance","Aparência",t.h)
@@ -274,8 +274,9 @@ fn sample_recording() -> Session {
     Session { driver, folder: "", start: 0, stamp: "", mic, loopback }
 }
 
-fn render_gallery(root: str, zoomed: bool) -> bool needs { ui.WindowHost, std.sys.Fs } {
+fn render_gallery(root: str, zoomed: bool, filter: str) -> bool needs { ui.WindowHost, std.sys.Fs } {
     if !valid_dir(root) { return false }
+    let rendered = false
     for theme in ["claude","light","vscode","sublime"] {
         let d = example()
         d.theme = theme.clone()
@@ -300,7 +301,7 @@ fn render_gallery(root: str, zoomed: bool) -> bool needs { ui.WindowHost, std.sy
                 d.busy = false
                 d.speakers = if i == 39 { 3 } else { 0 }
                 d.message = "Captura salva."
-                d.fault = "Falha ao executar a operação. Verifique os arquivos e as permissões."
+                d.fault = "Falha simulada\n  Detalhe técnico"
                 w = if zoomed { [516u64,516,1020,900,900,900,501,684][i-39] } else { [344u64,344,680,600,600,660,334,456][i-39] }
                 h = if zoomed { [386u64,386,660,1020,1020,800,66,540][i-39] } else { [257u64,257,440,680,680,560,44,376][i-39] }
             } else if i >= 34 {
@@ -408,8 +409,10 @@ fn render_gallery(root: str, zoomed: bool) -> bool needs { ui.WindowHost, std.sy
                     h = 800
                 }
             }
+            if !filter.is_empty() && filter != name { continue }
+            rendered = true
             if !capture(std.path.join(dir,"$name.bgra"),d,w,h) { return false }
         }
     }
-    true
+    rendered
 }

@@ -68,6 +68,21 @@ fn speech_preferences(d: Desk, mut v: ui.View<Event>, t: Ink) {
                 if compact { v.text("tiny","Plugin opcional · CPU",t.muted) }
                 else if flavor() == .Windows { selector(d,mut v,t,device,"Dispositivo",60.0,["auto","cpu","cuda"],["Automático","CPU","CUDA"]) }
                 else { selector(d,mut v,t,device,"Dispositivo",60.0,["auto","cpu","metal"],["Automático","CPU","Metal"]) }
+                if flavor() == .Windows && d.inputs[10] != "tinyasr" && (d.setup.gpu.installed || !d.setup.gpu.name.is_empty() || d.inputs[device] == "cuda") {
+                    let gpu = d.setup.gpu
+                    v.text_box("gpu",gpu_label(gpu),.Fill,.Hug,t.h)
+                    v.text_box("cuda-state",cuda_notice(gpu),.Fill,.Hug,t.muted)
+                    if d.setup.cuda_pending { v.text("cuda-working","Preparando componente CUDA…",t.normal) }
+                    else if gpu.supported || gpu.installed {
+                        v.row("cuda-controls",ui.Box { gap: 6.0 }) { mut v =>
+                            if gpu.supported { v.button_styled("get-cuda",if gpu.installed { "Reparar CUDA" } else { "Baixar CUDA" },t.btn,.Run("cuda-install")) }
+                            if gpu.installed {
+                                if gpu.supported { v.button_styled("check-cuda","Verificar",t.btn,.Run("cuda-check")) }
+                                v.button_styled("remove-cuda","Remover CUDA",t.btn,.Run("cuda-remove"))
+                            }
+                        }
+                    }
+                }
                 v.button_styled("advanced",if d.speech_more { "⌄  Avançado" } else { "›  Avançado" },t.accent,.MoreSpeech)
             }
             v.text("tips","Os termos que guiam a transcrição ficam na aba Vocabulário.",t.muted)

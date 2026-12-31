@@ -3,6 +3,11 @@ namespace scriba_cli
 struct SetupInfo {
     stage: u64 = 0
     advanced: bool = false
+    gpu: Accelerator = Accelerator {}
+    cuda_pending: bool = false
+    allow_cuda: bool = false
+    cpu_model: str = "small"
+    gpu_model: str = "large-v3-turbo"
     model: str = "large-v3-turbo"
     detail: str = ""
     device: str = "auto"
@@ -11,24 +16,28 @@ struct SetupInfo {
 }
 
 fn probe_setup(mut d: Desk) needs { Platform, Decoder, Library, Capacity, std.sys.Fs, std.sys.Env } {
-    let engine = backend() catch { _ => {
+    d.setup.gpu = accelerator()
+    let engine = open_backend(flavor() != .Windows) catch { _ => {
         d.setup.detail = "Não foi possível abrir o motor local."
         return
     } }
     defer { let _ = Library.unload(engine.lib) }
     let memory = (ram_gb()*10.0).round()/10.0
-    let cuda = engine.available == "cuda"
+    let cuda = d.setup.gpu.supported
     let metal = engine.available == "metal"
-    let query = Platform.symbol(engine.lib,c"scriba_vram_mb")
-    let vram = if query == 0 { 0 } else { Decoder.cores(query) }
+    let vram = d.setup.gpu.memory
     let choice = scriba.recommend(engine.cores,memory,cuda,vram,metal,cuda,metal)
     let cfg = config(profile()) catch { _ => return }
+    let cpu = scriba.recommend(engine.cores,memory,false,0,false,false,false)
+    d.setup.cpu_model = ["tiny","small","medium","large-v3-turbo","large-v3-turbo"][cpu.to_u64()].clone()
     d.setup.device = if choice >= 3 { "auto" } else { "cpu" }
     d.setup.model = ["tiny","small","medium","large-v3-turbo","large-v3-turbo"][choice.to_u64()].clone()
+    d.setup.gpu_model = d.setup.model.clone()
     if cfg.get_table("whisper") is .Some(whisper) {
         if whisper.get_str("model") is .Some(old) && !old.trim().is_empty() { d.setup.model = old.clone() }
         if whisper.get_str("device") is .Some(dev) { d.setup.device = dev.clone() }
     }
+    d.setup.allow_cuda = cuda && d.setup.device != "cpu"
     d.inputs[10] = d.setup.model.clone()
     d.setup.detail = "${engine.cores} núcleos · ${memory.round().to_i64()} GB RAM · ${engine.available}"
     d.setup.skip = memory > 0.0 && memory < 16.0
@@ -116,6 +125,14 @@ fn wizard(d: Desk, mut v: ui.View<Event>, t: Ink) {
             v.text("deal","Combinado assim? Então vamos configurar o resto.",t.muted)
         } else if step == 1 {
             v.text("machine","Sua máquina · ${d.setup.detail}",t.h)
+            if flavor() == .Windows {
+                v.text_box("hardware",gpu_label(d.setup.gpu),.Fill,.Hug,t.normal)
+                if d.setup.gpu.supported {
+                    let label = if d.setup.gpu.installed { "Usar CUDA" } else { "Baixar CUDA e usar a GPU (368 MiB + plugin GGML)" }
+                    v.button_styled("cuda",if d.setup.allow_cuda { "✓  $label" } else { "○  $label" },if d.setup.allow_cuda { t.primary } else { t.btn },.Run("cuda-toggle"))
+                    v.text("cuda-tip","Aceleração para Whisper. TinyASR usa a CPU.",t.muted)
+                } else { v.text_box("reason",cuda_notice(d.setup.gpu),.Fill,.Hug,t.muted) }
+            }
             v.text("choice","Modelo recomendado · ${d.setup.model}",t.normal)
             v.button_styled("fast","Instalação Expressa · aplicar as recomendações",if d.setup.advanced { t.btn } else { t.primary },.Advanced(false))
             v.button_styled("advanced","Instalação Avançada · escolher modelo e componentes",if d.setup.advanced { t.primary } else { t.btn },.Advanced(true))
@@ -141,6 +158,7 @@ fn wizard(d: Desk, mut v: ui.View<Event>, t: Ink) {
             v.text("process","3   Processamento local",t.h)
             v.text_box("cpu","O motor sherpa-onnx usa a CPU. A separação pode aumentar o tempo de processamento da nota.",.Fill,.Hug,t.normal)
         } else if step == 4 {
+            if d.setup.cuda_pending { v.text("gpu-work","Preparando a aceleração CUDA para o Whisper…",t.h) }
             v.text("progress","Baixando e verificando ${d.inputs[10]}…",t.normal)
         } else {
             v.text_box("finish","Modelo verificado. Você pode iniciar uma gravação na tela principal e ajustar a detecção nas configurações.",.Fill,.Hug,t.normal)
@@ -166,5 +184,9 @@ fn install_selection(mut d: Desk, voices: bool) {
         if field.table == "diarization" && field.key == "enabled" { d.inputs[i+16] = if voices { "true" } else { "false" } }
     }
     d.todo = ["components","--model",d.inputs[10].clone()]
+    if d.setup.allow_cuda && d.setup.gpu.supported && d.inputs[10] != "tinyasr" {
+        d.setup.cuda_pending = true
+        d.todo.push("--with-cuda")
+    }
     d.setup.stage = 4
 }

@@ -93,7 +93,9 @@ API Input *scriba_input_start(Inputs *list, int index, const char *file, int out
         *rate = int(format.rate);
         *channels = int(format.channels);
 #endif
-        track->writer = std::make_unique<CaptureWriter>(file,*rate,*channels,0.,output != 0,0.5);
+        // An empty path selects the capture engine's meter-only mode.
+        if (!file) return nullptr;
+        if (*file) track->writer = std::make_unique<CaptureWriter>(file,*rate,*channels,0.,output != 0,0.5);
 #ifdef __APPLE__
         track->device = std::make_unique<mac::Queue>(track->writer.get());
         track->device->open(name,*rate,*channels);
@@ -104,11 +106,15 @@ API Input *scriba_input_start(Inputs *list, int index, const char *file, int out
     } catch (...) { return nullptr; }
 }
 API int scriba_input_active(Input *input) noexcept { return input && input->device->active(); }
+API double scriba_input_level(Input *input) noexcept {
+    return input && !input->writer ? input->device->level() : 0.;
+}
 API int64_t scriba_input_stop(Input *input) noexcept {
     if (!input) return -1;
     std::unique_ptr<Input> owned(input);
     try {
         input->device->close();
+        if (!input->writer) return 0;
         input->writer->close();
         return int64_t(input->writer->count());
     } catch (...) { return -1; }

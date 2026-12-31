@@ -140,7 +140,7 @@ fn settings_fields(d: Desk, mut v: ui.View<Event>, t: Ink) {
     let cloud = d.tab == 1 && d.inputs[speech_slot(d,"engine")] == "cloud"
     for i in 0..d.form.len() {
         let field = d.form[i]
-        if field.tab != d.tab { continue }
+        if field.tab != d.tab || (field.tab == 0 && field.table == "audio" && field.key != "auto_retention") { continue }
         if field.tab == 1 {
             if field.key == "engine" || field.key == "device" { continue }
             if field.key.starts_with("cloud_") {
@@ -148,6 +148,12 @@ fn settings_fields(d: Desk, mut v: ui.View<Event>, t: Ink) {
             } else if cloud || !d.speech_more { continue }
         }
         if field.key == "enabled" && field.table == "diarization" { v.text("voices","Diarização (separar vozes)",t.h) }
+        if field.table == "diarization" && field.key == "max_speakers" {
+            v.row("voices-models",ui.Box { gap: 8.0 }) { mut v =>
+                v.text_box("label","Modelos locais",.Fixed(214.0),.Hug,t.normal)
+                v.text_box("names","pyannote 3.0 + WeSpeaker ResNet34 LM · CPU",.Fill,.Hug,t.muted)
+            }
+        }
         if field.key == "overlay" { v.text("keys","Interface e atalhos",t.h) }
         if field.key == "ollama_model" { v.text("ollama","Ollama",t.h) }
         if field.key == "openai_model" { v.text("openai","OpenAI-compatível",t.h) }

@@ -89,7 +89,7 @@ fn pending_list(d: Desk, mut v: ui.View<Event>, t: Ink) {
 }
 
 fn dialog_view(d: Desk, mut v: ui.View<Event>, t: Ink) {
-    v.col("dialog",ui.Box { style: t.root, h: .Fill, gap: 10.0 }) { mut v =>
+    v.col("dialog",ui.Box { style: t.root, h: .Fill, gap: if d.dialog == "crash" { 6.0 } else { 10.0 } }) { mut v =>
         v.key(.Escape,ui.Mods {},.Dialog(""))
         if d.dialog == "recover" {
             v.text("title","Recuperar gravação",t.title)
@@ -122,15 +122,28 @@ fn dialog_view(d: Desk, mut v: ui.View<Event>, t: Ink) {
                 v.button_styled("auto","Não sei / automático",t.btn,.AutomaticCount)
             }
         } else if d.dialog == "crash" {
-            v.text("title","Não foi possível concluir a operação",t.title)
-            v.text_box("detail",d.fault,.Fill,.Hug,t.normal)
-            v.text_box("hint","Consulte o log ou execute o diagnóstico da instalação antes de tentar de novo.",.Fill,.Hug,t.muted)
-            v.space()
+            v.text_box("title","O ScribaDev encontrou um erro inesperado",.Fill,.Hug,t.crash_title)
+            v.text_box("hint","O app continua rodando. Se isso atrapalhou uma gravação, exporte o diagnóstico e me avise — o detalhe técnico está abaixo.",.Fill,.Hug,t.normal)
+            v.scroll("detail",ui.Box { h: .Fill, style: t.console }) { mut v =>
+                v.text_box("failure",d.fault,.Fill,.Hug,t.normal)
+                if !d.fault_status.is_empty() { v.text_box("status",d.fault_status,.Fill,.Hug,t.h) }
+            }
+            let narrow = v.width() < 570.0*d.zoom.to_f32()
+            if narrow {
+                v.row("local",ui.Box { gap: 6.0 }) { mut v =>
+                    v.button_styled("copy","Copiar erro",t.btn,.CopyFault)
+                    v.button_styled("log","Abrir log",t.btn,.Go(.Log))
+                }
+            }
             v.row("actions",ui.Box { gap: 6.0 }) { mut v =>
-                v.button_styled("log","Abrir log",t.btn,.Go(.Log))
-                v.button_styled("doctor","Verificar instalação",t.btn,.Run("doctor"))
                 v.space()
-                v.button_styled("ok","Fechar",t.primary,.Dialog(""))
+                if !narrow {
+                    v.button_styled("copy","Copiar erro",t.btn,.CopyFault)
+                    v.button_styled("log","Abrir log",t.btn,.Go(.Log))
+                }
+                v.button_styled("export","Exportar diagnóstico",t.btn,.Run("fault-export"))
+                v.button_styled("report","Reportar no GitHub",t.primary,.Run("fault-report"))
+                v.button_styled("ok","Fechar",t.btn,.Dialog(""))
             }
         } else {
             v.text("title","Novidades do ScribaDev",t.title)

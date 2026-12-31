@@ -66,12 +66,12 @@ test "desktop update filters drafts, prereleases, plugin tags and non desktop as
     assert (stable_release(std.bytes.of_str(feed)) catch { _ => "" }) == "v1.6"
 }
 
-fn open_releases() needs { std.sys.Process, std.sys.Env } fails { DbError } {
+fn open_project_page(report: bool) needs { std.sys.Process, std.sys.Env } fails { DbError } {
     let root = std.sys.Env.var_non_empty("SystemRoot") ?? "C:/Windows"
     let exe = if flavor() == .Windows { std.path.join(root,"explorer.exe") } else { "/usr/bin/open" }
     if !std.path.is_abs_in(flavor(),exe) { fail .Query }
     let cmd = std.sys.command(exe)
-    cmd.args = ["https://github.com/parallaxiserror/ScribaDev/releases"]
+    cmd.args = [if report { "https://github.com/parallaxiserror/ScribaDev/issues/new" } else { "https://github.com/parallaxiserror/ScribaDev/releases" }]
     cmd.timeout_ns = 5000000000
     let result = std.sys.run_bytes(cmd,4096) catch { _ => fail .Query }
     if result.timed_out || (flavor() == .Posix && result.status != (.Code { code: 0 })) { fail .Query }

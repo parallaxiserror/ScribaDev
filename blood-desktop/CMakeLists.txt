@@ -45,9 +45,11 @@ if(SCRIBA_ENGINE)
         set(codecs ON)
     endif()
     if(SCRIBA_CUDA)
-        scriba_add_cuda()
-        add_dependencies(scriba_whisper scriba-cuda-runtime)
-        target_compile_definitions(scriba_whisper PRIVATE SCRIBA_CUDA)
+        message(FATAL_ERROR "Build the accelerator with cmake -S blood-desktop/cuda instead. Desktop packages are universal.")
+    endif()
+    if(WIN32)
+        # KV padding for the loadable GPU backend, without requiring CUDA at build time.
+        target_compile_definitions(whisper PRIVATE GGML_USE_CUDA)
     endif()
     add_custom_command(TARGET scriba_whisper POST_BUILD
         COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:scriba_whisper>/models"

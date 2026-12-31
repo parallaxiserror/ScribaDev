@@ -119,28 +119,22 @@ pub fn main() -> u8 {
             return if ok { 0 } else { 1 }
         }
         if cmd == "components" {
-            if args.contains("--voices") || args.contains("--cuda") {
-                if args.contains("--voices") {
-                    if (try voice_models()).is_err() { std.os.write_stderr("Modelos de voz ausentes ou inválidos.\n")
-                        return 1
-                    }
-                    let lib = load_module(app_dir(),"scriba_voices")
-                    if lib == 0 { return 1 }
-                    defer { let _ = Library.unload(lib) }
-                    if Platform.symbol(lib,c"scriba_diarize") == 0 { return 1 }
-                    std.os.print("Separação de vozes: OK · sherpa-onnx\n") catch { _ => return 1 }
+            if args.contains("--voices") && !args.contains("--cuda") {
+                if (try voice_models()).is_err() { std.os.write_stderr("Modelos de voz ausentes ou inválidos.\n")
+                    return 1
                 }
-                if args.contains("--cuda") {
-                    let b = backend() catch { _ => return 1 }
-                    defer { let _ = Library.unload(b.lib) }
-                    if b.available != "cuda" { std.os.write_stderr("CUDA indisponível.\n")
-                        return 1
-                    }
-                    std.os.print("CUDA: OK\n") catch { _ => return 1 }
-                }
+                let lib = load_module(app_dir(),"scriba_voices")
+                if lib == 0 { return 1 }
+                defer { let _ = Library.unload(lib) }
+                if Platform.symbol(lib,c"scriba_diarize") == 0 { return 1 }
+                std.os.print("Separação de vozes: OK · sherpa-onnx\n") catch { _ => return 1 }
                 if !args.contains("--model") { return 0 }
             }
-            let out = components(args)
+            let out = if args.contains("--cuda") { cuda_args(args) }
+            else if args.len() == 4 && args[1] == "--model" && args[2] != "tinyasr" && args[3] == "--with-cuda" {
+                let model = components(["components","--model",args[2].clone()])
+                if model.code != 0 { model } else { cuda_args(["components","--cuda","--install"]) }
+            } else { components(args) }
             if out.code == 0 { std.os.print(out.text) catch { _ => return 1 } }
             else { std.os.write_stderr(out.text) }
             return out.code.to_u8()
@@ -313,6 +307,11 @@ pub fn main() -> u8 {
             let path = if !installed { "indisponível" } else { s.model.clone() }
             let gpu = if engine.available == "cpu" { "" } else { ", ${engine.available}" }
             std.os.print("Perfil: ${profile()}\nArquivo: $path\nDispositivo: $selected (solicitado: ${s.device})\nDisponíveis: cpu$gpu\n") catch { _ => return 1 }
+            if flavor() == .Windows {
+                let a = accelerator()
+                let status = if a.installed && a.supported && engine.available != "cuda" { "Componente inválido ou indisponível · usando CPU" } else { cuda_notice(a) }
+                std.os.print("${gpu_label(a)}\n$status\n") catch { _ => return 1 }
+            }
             if !args.contains("--ui") { return 0 }
         }
         if cmd == "--check-runtime" || cmd == "doctor" {
@@ -320,8 +319,14 @@ pub fn main() -> u8 {
             std.os.print("ScribaDev v@app_version@ · Blood · UI OK\n") catch { _ => return 1 }
             return 0
         }
-        if cmd == "--capture-set" && (args.len() == 2 || args.len() == 3) {
-            if render_gallery(args[1],args.contains("--zoom-150")) { return 0 }
+        if cmd == "--capture-set" && args.len() >= 2 && args.len() <= 4 {
+            let filter = ""
+            for i in 2..args.len() {
+                if args[i] == "--zoom-150" { continue }
+                if !args[i].starts_with("--only=") || args[i].len() <= 7 || !filter.is_empty() { return 2 }
+                filter = args[i][7..args[i].len()].clone()
+            }
+            if render_gallery(args[1],args.contains("--zoom-150"),filter) { return 0 }
             return 1
         }
         if cmd == "voices" && args.len() == 5 && args[2] == "--confirm" {
@@ -369,6 +374,10 @@ pub fn main() -> u8 {
             let task = fork { worker(jobs,done) }
             loop {
                 let panel_on_open = d.panel
+                if d.panel == .Settings {
+                    d.setup.gpu = accelerator()
+                    refresh_endpoints(mut d.sound)
+                }
                 let width: f32 = if d.compact { 334.0 } else if d.panel == .Author { 840.0 } else if d.panel == .Setup { 680.0 } else if d.panel == .Settings || d.panel == .Log { 800.0 } else if d.panel == .Chat { 640.0 } else if d.panel == .Notes || d.panel == .Editor { 880.0 } else if d.panel == .Hours { 820.0 } else { 580.0 }
                 let height: f32 = if d.compact { 44.0 } else if d.panel == .Author { 720.0 } else if d.panel == .Setup { 560.0 } else if d.panel == .Log { 600.0 } else if d.panel == .Chat { 620.0 } else { 680.0 }
                 let host = ui.Window.open(width,height,"ScribaDev",if d.theme == "light" { .Light } else { .Dark },if d.compact { .FloatingPanel {} } else { .Standard { min_w_pt: 500.0, min_h_pt: 400.0 } })
@@ -403,6 +412,24 @@ pub fn main() -> u8 {
                 }
                 let shell_id = host.host_handle()
                 host.run_with(mut scene,mut d,16,draw) { mut state, move e, move cmds =>
+                    if e is .Meter(toggle,stamp) {
+                        if !toggle && stamp != state.sound.token { return move cmds }
+                        if toggle && state.sound.meter.is_none() && state.panel == .Settings && state.tab == 0 && state.session.is_none() {
+                            start_test(mut state) catch { _ => {
+                                state.message = "Não foi possível testar o áudio. Confira os dispositivos e as permissões."
+                                return move cmds
+                            } }
+                        } else if toggle { stop_test(mut state.sound) }
+                        if state.sound.meter.is_some() {
+                            read_levels(mut state.sound)
+                            if state.sound.meter.is_some() { cmds.after(std.time.millis(100),.Meter(false,state.sound.token)) }
+                        }
+                        return move cmds
+                    }
+                    if e is .CopyFault {
+                        state.fault_status = if ui.engine.host_clipboard_write(shell_id,state.fault) { "Erro copiado." } else { "Não foi possível copiar." }
+                        return move cmds
+                    }
                     if e is .StoreKey(i) {
                         if (try store_pasted_key(mut state,shell_id,i)).is_err() {
                             state.message = "Não foi possível proteger a chave. Confira o valor copiado e as permissões."
@@ -441,10 +468,13 @@ pub fn main() -> u8 {
                     }
                     let saved = e is .Save
                     let setup = state.panel == .Setup
+                    if state.sound.meter.is_some() && (e is .Record || e is .Tab(_) || e is .Go(_) || e is .Edit(_,_) || e is .Save || e is .Quit) {
+                        stop_test(mut state.sound)
+                    }
                     let before = state.session.is_some()
                     if e is .Detect {
                         cmds.after(std.time.millis(state.options.interval),.Detect)
-                        if state.panel == .Setup { return move cmds }
+                        if state.panel == .Setup || state.sound.meter.is_some() { return move cmds }
                         if state.panel == .Log && state.log.auto { state.log.rows = load_log(std.path.join(profile(),"scribadev.log")) catch { _ => state.log.rows.clone() } }
                         let was_idle = state.monitor.current.name.is_empty()
                         if (try poll_call(mut state.monitor,state.options)).is_err() {
@@ -463,6 +493,10 @@ pub fn main() -> u8 {
                     else if e is .Poll {
                         if done.try_recv() is .Ok(output) {
                             state.busy = false
+                            if state.setup.cuda_pending {
+                                state.setup.cuda_pending = false
+                                state.setup.gpu = accelerator()
+                            }
                             if state.checking_update {
                                 state.checking_update = false
                                 if output.code == 0 {
@@ -500,7 +534,7 @@ pub fn main() -> u8 {
                                 state.message = ""
                             } else { state.message = output.text }
                             if state.panel == .Setup && state.setup.stage == 4 {
-                                state.setup.stage = if output.code == 0 { 5 } else { 3 }
+                                state.setup.stage = if output.code == 0 { 5 } else { 1 }
                                 if output.code == 0 { state.message = "" }
                             }
                             state.chat_pending = false
@@ -509,7 +543,8 @@ pub fn main() -> u8 {
                     }
                     else if e is .Quit { cmds.quit() }
                     else { handle(mut state,move e) catch { _ => {
-                        state.fault = "Falha ao executar a operação. Verifique os arquivos e as permissões."
+                        state.fault_status = ""
+                        state.fault = "Falha em ${heading(state.panel)}. Verifique os arquivos e as permissões."
                         state.dialog = "crash"
                         state.compact = false
                     } } }
@@ -560,6 +595,7 @@ pub fn main() -> u8 {
                     }
                     move cmds
                 }
+                stop_test(mut d.sound)
                 if !d.reopen { break }
             }
             jobs.close()

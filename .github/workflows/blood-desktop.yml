@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        os: [windows-latest, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -40,7 +40,9 @@ jobs:
           ./tools/test-blood-ai.ps1 -Exe $cli
       - if: runner.os == 'Windows'
         shell: pwsh
-        run: ./tools/package-blood.ps1
+        run: |
+          ./tools/test-blood-cuda.ps1 -Exe build/desk/scribadev.exe
+          ./tools/package-blood.ps1
       - if: runner.os == 'macOS'
         run: bash tools/package-blood.sh
       - uses: actions/upload-artifact@v4

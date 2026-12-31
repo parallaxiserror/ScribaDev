@@ -6,6 +6,7 @@ extern service Audio {
     @indirect fn release(fnptr: u64, list: u64)
     @indirect fn name(fnptr: u64, list: u64, index: i32, id: i32, @ptr mut buf: [u8], cap: i32, mut preferred: i32) -> i32
     @indirect fn start(fnptr: u64, list: u64, index: i32, @ptr path: [u8], output: i32, mut rate: i32, mut channels: i32) -> u64
+    @indirect fn level(fnptr: u64, handle: u64) -> f64
     @indirect fn active(fnptr: u64, handle: u64) -> i32
     @indirect fn stop(fnptr: u64, handle: u64) -> i64
 }
@@ -78,10 +79,13 @@ fn devices() -> str needs { Platform, Audio, Library } fails { DbError } {
 fn select_device(items: Vec<Endpoint>, query: str) -> Option<u64> {
     let request = std.text.lower(query.trim())
     if request.ends_with(" [loopback]") { request = request[0..request.len()-11].clone() }
+    if !request.is_empty() {
+        for i in 0..items.len() { if items[i].id == query { return .Some(i) } }
+    }
     for i in 0..items.len() {
         if request.is_empty() {
             if items[i].preferred { return .Some(i) }
-        } else if query == items[i].id || std.text.lower(items[i].name).contains(request) { return .Some(i) }
+        } else if std.text.lower(items[i].name).contains(request) { return .Some(i) }
     }
     .None
 }

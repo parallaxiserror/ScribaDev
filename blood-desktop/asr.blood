@@ -31,15 +31,15 @@ struct Backend {
     cores: i32
 }
 
-fn backend() -> Backend needs { Platform, Decoder, Library } fails { SpeechError } {
+fn backend() -> Backend needs { Platform, Decoder, Library, std.sys.Env, std.sys.Fs } fails { SpeechError } {
     open_backend(true)?
 }
 
-fn speech_backend(s: Speech) -> Backend needs { Platform, Decoder, Library } fails { SpeechError } {
+fn speech_backend(s: Speech) -> Backend needs { Platform, Decoder, Library, std.sys.Env, std.sys.Fs } fails { SpeechError } {
     open_backend(!s.cloud && !s.compact && s.device != "cpu")?
 }
 
-fn open_backend(probe: bool) -> Backend needs { Platform, Decoder, Library } fails { SpeechError } {
+fn open_backend(probe: bool) -> Backend needs { Platform, Decoder, Library, std.sys.Env, std.sys.Fs } fails { SpeechError } {
     let dir = app_dir()
     let lib = load_engine(dir)
     if lib == 0 { fail .Engine }

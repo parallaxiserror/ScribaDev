@@ -8,7 +8,7 @@ $dir=New-Item -Type Directory -Path "$base/stage-$([guid]::NewGuid())"
 cmake --install $base --config Release --component desktop --prefix $dir.FullName
 if($LASTEXITCODE){throw "Falha ao instalar em $dir"}
 foreach($file in Get-ChildItem $dir -Recurse -File){
-    if($file.Name -match '^(Qt[56]|qwindows|scriba_desktop|tinyasr|ggml-(?!silero|cuda))'){throw "Arquivo não permitido $file"}
+    if($file.Name -match '^(Qt[56]|qwindows|scriba_desktop|tinyasr|cublas|cudart|ggml-(?!silero))'){throw "Arquivo não permitido $file"}
     if($file.Extension -in '.dll','.exe'){
         $deps=dumpbin /nologo /dependents $file.FullName
         if($LASTEXITCODE -or ($deps -match '(Qt[56].*|scriba_desktop)\.dll')){throw "Dependência inválida em $file"}

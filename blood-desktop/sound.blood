@@ -1,0 +1,135 @@
+namespace scriba_cli
+
+struct MeterSession { driver: Driver, mic: u64, output: u64, level: u64, started: u64 }
+struct SoundPanel {
+    mics: Vec<Endpoint> = []
+    outputs: Vec<Endpoint> = []
+    meter: Option<MeterSession> = .None
+    token: u64 = 0
+    local: i32 = 0
+    remote: i32 = 0
+}
+
+fn refresh_endpoints(mut sound: SoundPanel) needs { Platform, Library, Audio } {
+    let a = driver() catch { _ => return }
+    defer { let _ = Library.unload(a.lib) }
+    for side in 0..2i32 {
+        let list = Audio.inputs(a.inputs,side)
+        defer { Audio.release(a.release,list) }
+        let items = endpoints(a,list) catch { _ => [] }
+        if side == 0 { sound.mics = move items } else { sound.outputs = move items }
+    }
+}
+
+fn audio_slot(d: Desk, key: str) -> u64 {
+    for i in 0..d.form.len() {
+        if d.form[i].table == "audio" && d.form[i].key == key { return i+16 }
+    }
+    return 0
+}
+
+fn meter_input(a: Driver, side: i32, request: str) -> u64 needs { Audio } {
+    let list = Audio.inputs(a.inputs,side)
+    defer { Audio.release(a.release,list) }
+    let items = endpoints(a,list) catch { _ => return 0 }
+    let .Some(index) = select_device(items,request) else { return 0 }
+    let rate: i32 = 0
+    let channels: i32 = 0
+    Audio.start(a.start,list,index.to_i32(),terminated(""),side,mut rate,mut channels)
+}
+
+fn start_test(mut d: Desk) needs { Platform, Library, Audio, std.sys.Clock } fails { DbError } {
+    let a = driver()?
+    errdefer { let _ = Library.unload(a.lib) }
+    let level = Platform.symbol(a.lib,c"scriba_input_level")
+    if level == 0 { fail .Query }
+    let mic = meter_input(a,0,d.inputs[audio_slot(d,"mic_device")])
+    let output = meter_input(a,1,d.inputs[audio_slot(d,"loopback_device")])
+    if mic == 0 && output == 0 { fail .Query }
+    d.sound.token += 1
+    d.sound.meter = .Some(MeterSession { driver: a, mic, output, level, started: std.sys.Clock.now() })
+    d.message = if mic == 0 { "Microfone indisponível." } else if output == 0 { "Saída indisponível." } else { "" }
+}
+
+fn stop_test(mut sound: SoundPanel) needs { Library, Audio } {
+    if sound.meter.take() is .Some(m) {
+        if m.mic != 0 { let _ = Audio.stop(m.driver.stop,m.mic) }
+        if m.output != 0 { let _ = Audio.stop(m.driver.stop,m.output) }
+        let _ = Library.unload(m.driver.lib)
+    }
+    sound.local = 0
+    sound.remote = 0
+}
+
+fn read_levels(mut sound: SoundPanel) needs { Audio, Library, std.sys.Clock } {
+    let .Some(m) = sound.meter else { return }
+    if elapsed(m.started) >= 15.0 { stop_test(mut sound)
+        return
+    }
+    if m.mic != 0 { sound.local = (Audio.level(m.level,m.mic)*100.0).round().to_i32() }
+    if m.output != 0 { sound.remote = (Audio.level(m.level,m.output)*100.0).round().to_i32() }
+}
+
+fn audio_settings(d: Desk, mut v: ui.View<Event>, t: Ink) {
+    let width: f32 = 182.0
+    let z = d.zoom.to_f32()
+    v.text("group","Áudio",t.muted)
+    v.col("audio",ui.Box { style: t.group_box, gap: 6.0 }) { mut v =>
+        for i in 0..d.form.len() {
+            let f = d.form[i]
+            if f.table != "audio" || f.tab != 0 || f.key == "auto_retention" { continue }
+            let slot = i+16
+            if f.key == "mic_device" || f.key == "loopback_device" {
+                let items = if f.key == "mic_device" { d.sound.mics } else { d.sound.outputs }
+                let values: Vec<str> = [""]
+                let titles: Vec<str> = [if flavor() == .Windows { "(padrão do Windows)" } else { "(padrão do macOS)" }]
+                for item in items {
+                    if item.id.is_empty() { continue }
+                    values.push(item.id.clone())
+                    titles.push(item.name.clone())
+                }
+                selector(d,mut v,t,slot,f.label,width,values,titles)
+            } else if f.key == "archive_format" {
+                selector(d,mut v,t,slot,f.label,width,["opus","flac","wav"],["Opus (~20 MB/h)","FLAC (sem perdas)","WAV (original)"])
+            } else if f.kind == "check" {
+                let on = d.inputs[slot] == "true"
+                v.row_ix(slot,ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    v.text_box("label",f.label,.Fixed(width*z),.Hug,t.normal)
+                    v.button_styled("check",if on { "✓" } else { "  " },if on { t.selected } else { t.btn },.Edit(slot,if on { "false" } else { "true" }))
+                }
+            } else {
+                v.row_ix(slot,ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    v.text_box("label",f.label,.Fixed(width*z),.Hug,t.normal)
+                    field_input(d,mut v,t,slot,f.label)
+                }
+                v.text_box("hint-$i",if f.key == "prints_retention_days" { "0 = nunca apagar os prints da call" } else { "0 = nunca arquivar automaticamente" },.Fill,.Hug,t.muted)
+            }
+        }
+        if d.session.is_none() {
+            v.row("test",ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                v.button_styled("mic",if d.sound.meter.is_some() { "Parar teste" } else { "Testar microfone" },t.btn,.Meter(true,0))
+                if d.sound.meter.is_some() { v.text("notice","Teste de 15 segundos · sem salvar áudio",t.muted) }
+            }
+        }
+        for side in 0..2u64 {
+            let peak = if side == 0 { d.sound.local } else { d.sound.remote }
+            v.row_ix(2000+side,ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                v.text_box("label",if side == 0 { "Eu (microfone)" } else { "Participantes (saída)" },.Fixed(width*z),.Hug,t.normal)
+                v.row("meter",ui.Box { style: t.field, w: .Fill, h: .Fixed(26.0*z), align: .Center }) { mut v =>
+                    if d.sound.meter.is_some() {
+                        let bars = ""
+                        for n in 0..std.num.clamp(peak/4,0,25) { bars = "$bars▮" }
+                        v.text("level","$bars  $peak%",t.accent)
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "audio selectors store stable IDs and preserve the default device" {
+    let items: Vec<Endpoint> = [Endpoint { id: "a", name: "USB", preferred: false },Endpoint { id: "b", name: "USB", preferred: true }]
+    assert select_device(items,"") == .Some(1)
+    assert select_device(items,"a") == .Some(0)
+    assert select_device(items,"b") == .Some(1)
+}

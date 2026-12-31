@@ -1,6 +1,19 @@
 namespace scriba_cli
 
 extern service Library {
+    fn read_chunk(handle: u64, @ptr mut bytes: [u8], length: u32, mut count: u32, overlap: u64) -> i32 = "ReadFile"
+    fn hash_open(mut provider: u64, @ptr alg: [u16], impl: u64, flags: u32) -> i32 = "BCryptOpenAlgorithmProvider"
+    fn hash_new(provider: u64, mut hash: u64, obj: u64, n: u32, secret: u64, m: u32, flags: u32) -> i32 = "BCryptCreateHash"
+    fn hash_data(hash: u64, @ptr bytes: [u8], n: u32, flags: u32) -> i32 = "BCryptHashData"
+    fn hash_end(hash: u64, @ptr mut out: [u8], n: u32, flags: u32) -> i32 = "BCryptFinishHash"
+    fn hash_drop(hash: u64) -> i32 = "BCryptDestroyHash"
+    fn hash_close(provider: u64, flags: u32) -> i32 = "BCryptCloseAlgorithmProvider"
+    @indirect fn init_cuda(addr: u64, flags: u32) -> i32
+    @indirect fn gpu_int(addr: u64, mut out: i32) -> i32
+    @indirect fn gpu_get(addr: u64, mut out: i32, index: i32) -> i32
+    @indirect fn gpu_name(addr: u64, @ptr mut text: [u8], size: i32, dev: i32) -> i32
+    @indirect fn gpu_attr(addr: u64, mut out: i32, attr: i32, dev: i32) -> i32
+    @indirect fn gpu_mem(addr: u64, mut out: u64, dev: i32) -> i32
     fn pin(@ptr path: [u16], access: u32, share: u32, attrs: u64, create: u32, flags: u32, tmpl: u64) -> u64 = "CreateFileW"
     fn unpin(h: u64) -> i32 = "CloseHandle"
     fn unload(h: u64) -> i32 = "FreeLibrary"

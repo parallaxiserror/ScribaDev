@@ -1,0 +1,66 @@
+namespace scriba_cli
+
+struct Accelerator {
+    name: str = ""
+    arch: i32 = 0
+    driver: i32 = 0
+    memory: i32 = 0
+    installed: bool = false
+    supported: bool = false
+}
+
+fn gpu_supported(arch: i32, driver: i32) -> bool {
+    // SM 86/89 ship as machine code. Other targets require the 13.5 PTX JIT.
+    arch >= 75 && (driver >= 13050 || (driver >= 13000 && (arch == 86 || arch == 89)))
+}
+
+fn gpu_label(a: Accelerator) -> str {
+    if a.name.is_empty() { return "Nenhuma GPU NVIDIA detectada pelo driver" }
+    let api = "${a.driver/1000}.${(a.driver%1000)/10}"
+    "${a.name} · ${a.memory} MiB · SM ${a.arch/10}.${a.arch%10} · driver CUDA $api"
+}
+
+fn cuda_notice(a: Accelerator) -> str {
+    if a.name.is_empty() { return "Transcrição local pela CPU" }
+    if a.arch < 75 { return "CUDA requer uma GPU de arquitetura 7.5 ou superior." }
+    if !a.supported { return "Atualize o driver NVIDIA para usar o acelerador." }
+    if a.installed { return "Componente instalado · integridade conferida a cada carregamento" }
+    "Componente opcional · bibliotecas NVIDIA (368 MiB) e plugin GGML"
+}
+
+fn cuda_args(args: Vec<str>) -> Output needs { Platform, Decoder, Library, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    let bad = Output { code: 2, text: "Uso: components --cuda [--info | --check | --install | --from PASTA | --remove]\n" }
+    if args.len() < 2 || args[1] != "--cuda" { return bad }
+    if flavor() != .Windows { return Output { code: 1, text: "CUDA é um componente do Windows. No macOS use Metal.\n" } }
+    let action = if args.len() == 2 { "--check" } else { args[2].clone() }
+    if action == "--from" {
+        if args.len() != 4 || !std.path.is_abs_in(flavor(),args[3]) || !valid_dir(args[3]) { return bad }
+    } else if args.len() > 3 { return bad }
+    let a = accelerator()
+    if action == "--info" {
+        return Output { text: "${gpu_label(a)}\n${cuda_notice(a)}\n" }
+    }
+    if action == "--remove" {
+        remove_accelerator() catch { _ => return Output { code: 1, text: "Feche as transcrições e verifique a pasta do componente CUDA.\n" } }
+        return Output { text: "CUDA removido. A CPU permanece disponível.\n" }
+    }
+    if action != "--install" && action != "--from" && action != "--check" { return bad }
+    if !a.supported { return Output { code: 1, text: "${gpu_label(a)} · ${cuda_notice(a)}\n" } }
+    if action == "--install" || action == "--from" {
+        let source = if action == "--from" { args[3].clone() } else { "" }
+        install_accelerator(source) catch { _ => return Output { code: 1, text: "Falha no download ou na verificação do CUDA. A instalação anterior foi preservada.\n" } }
+        a.installed = true
+    }
+    if !a.installed { return Output { code: 1, text: "CUDA ausente. Use components --cuda --install.\n" } }
+    let b = backend() catch { _ => return Output { code: 1, text: "Motor indisponível.\n" } }
+    defer { let _ = Library.unload(b.lib) }
+    if b.available != "cuda" { return Output { code: 1, text: "CUDA indisponível. Verifique a integridade do plugin e o driver.\n" } }
+    Output { text: "CUDA: OK · ${gpu_label(a)}\n" }
+}
+
+test "CUDA targets require supported hardware and compatible driver for PTX" {
+    assert !gpu_supported(70,13050) && !gpu_supported(89,12080)
+    assert gpu_supported(89,13050) && gpu_supported(86,13000)
+    assert !gpu_supported(75,13000) && gpu_supported(75,13050)
+    assert gpu_supported(120,13050) && !gpu_supported(120,13000)
+}

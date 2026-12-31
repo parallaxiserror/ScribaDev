@@ -4,12 +4,14 @@ namespace scriba_cli
 enum Panel { Chat, Editor, Author, Home, Notes, Read, People, Hours, Add, Settings, Log, Setup, Services, Transcribe }
 
 enum Event {
+    CopyFault
     StoreKey(u64)
     CheckUpdate
     SearchNotes(u64)
     Maintenance
     Recoveries
     Restore(u64)
+    Meter(bool,u64)
     TrayPoll
     Hide
     AutomaticCount
@@ -83,6 +85,7 @@ struct Desk {
     has_tray: bool = false
     dialog: str = ""
     fault: str = ""
+    fault_status: str = ""
     task_group: u64 = 0
     task_search: str = ""
     ask_seconds: i64 = 0
@@ -111,6 +114,7 @@ struct Desk {
     tab: u64 = 0
     dropdown: u64 = 0
     speech_more: bool = false
+    sound: SoundPanel = SoundPanel {}
     form: Vec<Setting> = []
     original: Vec<str> = []
     inputs: Vec<str> = []
@@ -225,6 +229,7 @@ fn handle(mut d: Desk, move e: Event) needs { Screen, Voices, Power, Tiny, Libra
     match move e {
         .SearchNotes(n) => { if n != d.generation || d.panel != .Notes { return } }
         .CheckUpdate => return
+        .CopyFault => return
         .StoreKey(_) => return
         .Maintenance => return
         .Recoveries => {
@@ -242,6 +247,7 @@ fn handle(mut d: Desk, move e: Event) needs { Screen, Voices, Power, Tiny, Libra
             d.dialog = ""
             return
         }
+        .Meter(_,_) => return
         .TrayPoll => return
         .Hide => { if d.has_tray { d.hidden = true
                 d.reopen = true
@@ -597,13 +603,49 @@ fn handle(mut d: Desk, move e: Event) needs { Screen, Voices, Power, Tiny, Libra
             update_task(d.board.tasks[i],"done")?
         }
         .Run(op) => {
+            if op == "fault-report" {
+                open_project_page(true) catch { _ => { d.fault_status = "Não foi possível abrir o GitHub." } }
+                return
+            }
+            if op == "fault-export" {
+                let folder = documents()
+                if !std.path.is_abs_in(flavor(),folder) || !valid_dir(folder) {
+                    d.fault_status = "Pasta Documentos indisponível."
+                    return
+                }
+                let path = std.path.join(folder,"ScribaDev-diagnostico-${std.sys.Clock.now()}.txt")
+                let os = if flavor() == .Windows { "Windows x64" } else { "macOS arm64" }
+                let body = "ScribaDev @app_version@ · Blood · $os\n${d.fault}\n"
+                store_file(path,std.bytes.of_str(body)) catch { _ => {
+                    d.fault_status = "Não foi possível gravar o diagnóstico."
+                    return
+                } }
+                d.fault_status = "Diagnóstico salvo em $path"
+                return
+            }
+            if op == "cuda-toggle" && d.panel == .Setup && d.setup.gpu.supported {
+                d.setup.allow_cuda = !d.setup.allow_cuda
+                d.setup.device = if d.setup.allow_cuda { "auto" } else { "cpu" }
+                d.setup.model = if d.setup.allow_cuda { d.setup.gpu_model.clone() } else { d.setup.cpu_model.clone() }
+                d.inputs[10] = d.setup.model.clone()
+                return
+            }
+            if op == "cuda-install" || op == "cuda-check" || op == "cuda-remove" {
+                if !d.busy && d.panel == .Settings {
+                    let action = if op == "cuda-install" { "--install" } else if op == "cuda-remove" { "--remove" } else { "--check" }
+                    d.todo = ["components","--cuda",action]
+                    d.setup.cuda_pending = true
+                    d.message = "Preparando componente CUDA…"
+                }
+                return
+            }
             if op == "install" && d.inputs[10].trim() == "tinyasr" && d.dialog != "tinyasr-download" {
                 d.dialog = "tinyasr-download"
                 return
             }
             d.dialog = ""
             if op == "releases" {
-                open_releases()?
+                open_project_page(false)?
                 return
             }
             if op == "startup-on" || op == "startup-off" || op == "shortcut" {

@@ -1,0 +1,39 @@
+namespace scriba
+
+// Ordinals are shared with native/calls.hpp.
+@repr(i32)
+@derive(Copy,Eq)
+pub enum Action {
+    Wait, Begin, Grace, Hold, ReturnMic, Expire, Timeout, Resume, ResumeOther,
+    SameTitle, SplitOther, SplitGap, Switch, Cycle, SplitSwitch, SplitCycle,
+    ReadWindow, ReadTitle
+}
+
+@export("scriba_decide")
+pub fn decide(idle: bool, grace: bool, active: bool, different: bool,
+    changed: bool, closed: bool, held: bool, window: bool, title: bool,
+    same: bool, observed: bool, now: f64, deadline: f64, since: f64,
+    maximum: f64, threshold: f64, gap: f64) -> Action {
+    if idle { return if active { .Begin } else { .Wait } }
+    let expired = now - since > maximum
+    if !active {
+        if grace && now < deadline { return .Wait }
+        if !observed { return .ReadWindow }
+        if !window { return if grace { .Expire } else { .Grace } }
+        if !grace && expired { return .Timeout }
+        return .Hold
+    }
+    if grace {
+        if different { return if threshold > 0.0 { .SplitOther } else { .ResumeOther } }
+        if threshold <= 0.0 || gap < threshold { return .Resume }
+        if !observed { return .ReadTitle }
+        return if same { .SameTitle } else { .SplitGap }
+    }
+    if held && !different { return if expired { .Timeout } else { .ReturnMic } }
+    if different { return if closed && threshold > 0.0 { .SplitSwitch } else { .Switch } }
+    if changed {
+        if !observed { return .ReadTitle }
+        return if threshold > 0.0 && title && !same { .SplitCycle } else { .Cycle }
+    }
+    if expired { .Timeout } else { .Wait }
+}

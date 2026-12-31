@@ -1,0 +1,34 @@
+namespace scriba
+
+@export("scriba_cosine")
+pub fn cosine(a: [f32], b: [f32]) -> f64 {
+    if a.len != b.len { return 0.0 }
+    let dot: f32 = 0.0
+    let aa: f32 = 0.0
+    let bb: f32 = 0.0
+    for i in 0..a.len {
+        dot += a[i] * b[i]
+        aa += a[i] * a[i]
+        bb += b[i] * b[i]
+    }
+    if aa == 0.0 || bb == 0.0 { return 0.0 }
+    (dot / (aa.sqrt() * bb.sqrt())).to_f64()
+}
+
+@export("scriba_combine")
+pub fn combine(a: [f32], na: i32, b: [f32], nb: i32, mut out: [f32]) -> bool {
+    if a.len != b.len || a.len != out.len || na < 1 || nb < 1 { return false }
+    let x = na.to_f32()
+    let y = nb.to_f32()
+    for i in 0..a.len { out[i] = (a[i]*x + b[i]*y) / (x+y) }
+    true
+}
+
+test "cosine and weighted voice" {
+    assert cosine([1.0,0.0],[0.0,1.0]) == 0.0
+    assert cosine([0.0],[0.0]) == 0.0
+    assert cosine([1.0],[-1.0]) == -1.0
+    let out = Vec.filled<f32>(1, 0.0)
+    assert combine([2.0], 3, [0.0], 1, mut out)
+    assert out[0] == 1.5
+}

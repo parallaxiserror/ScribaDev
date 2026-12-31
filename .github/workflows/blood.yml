@@ -1,0 +1,35 @@
+name: Blood experimental
+on:
+  workflow_dispatch:
+  push:
+    branches: [port/blood]
+    paths: ['blood/**', 'native/**', 'tools/**', '.github/workflows/blood.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: cmake -P tools/blood-sdk.cmake
+      - shell: pwsh
+        run: |
+          Get-Content build/blood-bin.txt | Add-Content -LiteralPath $env:GITHUB_PATH
+      - run: blood --version
+      - run: cmake -P tools/qt-sdk.cmake
+      - run: cmake -DSCRIBA_SPEECH_TESTS=ON -P tools/speech_model.cmake
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./tools/native-windows.ps1 -Blood -Stage dist/blood
+      - if: runner.os == 'macOS'
+        env:
+          SCRIBA_BLOOD: 'ON'
+          BUILD_DIR: build/blood-metal
+        run: bash tools/native-macos.sh

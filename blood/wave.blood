@@ -1,0 +1,52 @@
+namespace scriba
+
+priv fn le16(h: [u8], p: u64) -> u64 {
+    h[p].to_u64() + 256*h[p+1].to_u64()
+}
+priv fn le32(h: [u8], p: u64) -> u64 {
+    le16(h,p) + 65536*le16(h,p+2)
+}
+
+// RIFF/WAVE with a fixed, 16-byte PCM fmt chunk. Never patch other layouts.
+pub fn wave_format(h: [u8]) -> bool {
+    if h.len != 44 || le32(h,0) != 0x46464952 || le32(h,8) != 0x45564157 ||
+        le32(h,12) != 0x20746d66 || le32(h,16) != 16 || le16(h,20) != 1 ||
+        le16(h,34) != 16 || le32(h,36) != 0x61746164 { return false }
+    let channels = le16(h,22)
+    channels != 0 && le32(h,24) != 0 && le16(h,32) == channels*2
+}
+
+pub fn wave_stale(h: [u8], bytes: u64) -> bool {
+    h.len != 44 || bytes > 4294967259 || le32(h,40) != bytes || le32(h,4) != bytes + 36
+}
+
+priv fn set32(mut h: [u8], at: u64, n: u64) {
+    let v = n
+    for i in 0..4 {
+        h[at + i] = (v % 256).to_u8()
+        v /= 256
+    }
+}
+
+pub fn wave_patch(mut h: [u8], bytes: u64) -> bool {
+    if h.len != 44 || bytes > 4294967259 { return false }
+    set32(mut h, 4, bytes + 36)
+    set32(mut h, 40, bytes)
+    true
+}
+
+test "RIFF maximum, no mutation on overflow" {
+    let h = Vec.filled<u8>(44,0)
+    assert !wave_format(h)
+    assert wave_patch(mut h,4294967259)
+    assert !wave_patch(mut h,4294967260)
+    assert !wave_stale(h,4294967259)
+    assert le32(h,4) == 4294967295
+}
+
+@export("scriba_wave_format")
+pub fn check_format(h: [u8]) -> bool { wave_format(h) }
+@export("scriba_wave_stale")
+pub fn check_sizes(h: [u8], bytes: u64) -> bool { wave_stale(h,bytes) }
+@export("scriba_wave_patch")
+pub fn patch_header(mut h: [u8], bytes: u64) -> bool { wave_patch(mut h,bytes) }

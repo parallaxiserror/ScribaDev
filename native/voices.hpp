@@ -1,4 +1,5 @@
 #pragma once
+#include "blood_bridge.hpp"
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -10,6 +11,9 @@ using Embedding = std::vector<float>;
 
 inline double cosine(const Embedding& a, const Embedding& b) {
     if (a.size() != b.size()) throw std::invalid_argument("embeddings de dimensões diferentes");
+#ifdef SCRIBA_BLOOD
+    return blood_checked(scriba_cosine(a.data(), a.size(), b.data(), b.size()));
+#else
     float dot = 0, aa = 0, bb = 0;
     for (size_t i = 0; i < a.size(); ++i) {
         dot += a[i] * b[i];
@@ -18,14 +22,21 @@ inline double cosine(const Embedding& a, const Embedding& b) {
     }
     if (!aa || !bb) return 0;
     return dot / (std::sqrt(aa) * std::sqrt(bb));
+#endif
 }
 
 inline Embedding combine(const Embedding& a, int na, const Embedding& b, int nb) {
     if (a.size() != b.size() || na < 1 || nb < 1)
         throw std::invalid_argument("amostras de voz incompatíveis");
     Embedding result(a.size());
+#ifdef SCRIBA_BLOOD
+    if (!blood_checked(scriba_combine(a.data(), a.size(), na, b.data(), b.size(), nb,
+                                      result.data(), result.size())))
+        throw std::invalid_argument("amostras de voz incompatíveis");
+#else
     for (size_t i = 0; i < a.size(); ++i)
         result[i] = (a[i]*na + b[i]*nb) / (float(na) + nb);
+#endif
     return result;
 }
 

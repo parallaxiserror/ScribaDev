@@ -1,0 +1,37 @@
+namespace scriba
+
+@export("scriba_round_minutes")
+pub fn round_minutes(minutes: i32, step: i64, direction: i32) -> i32 {
+    if step <= 0 { return minutes }
+    let rest = minutes.to_i64() % step
+    let down = minutes.to_i64() - rest
+    if rest != 0 && (direction > 0 || (direction == 0 && 2*rest >= step)) {
+        if step >= 1439 - down { return 1439 }
+        return (down + step).to_i32()
+    }
+    down.to_i32()
+}
+
+@export("scriba_suggest")
+pub fn suggest(start: i32, end: i32, crossed: bool, elapsed: f64,
+    recorded: f64, minimum: f64, step: i64, mut finish: i32) -> i32 {
+    finish = -1
+    let length = if recorded == 0.0 { elapsed } else { recorded }
+    if elapsed <= 0.0 || length < minimum * 60.0 { return -1 }
+    let a = round_minutes(start, step, 0)
+    if a >= 1439 { return -1 }
+    let b = if crossed { 1439 } else { round_minutes(end, step, 0) }
+    finish = if b <= a { a + std.num.clamp(step, 1, 1439 - a.to_i64()).to_i32() } else { b }
+    a
+}
+
+test "minimum time, midnight, rounding" {
+    let finish: i32 = 0
+    assert suggest(600,602,false,120.0,0.0,1.0,15,mut finish) == 600
+    assert finish == 615
+    assert suggest(600,602,true,120.0,0.0,1.0,15,mut finish) == 600
+    assert finish == 1439
+    assert suggest(600,602,true,120.0,20.0,1.0,15,mut finish) == -1
+    assert finish == -1
+    assert round_minutes(1438, 15, 1) == 1439
+}

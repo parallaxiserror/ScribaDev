@@ -683,12 +683,23 @@ std::vector<float> readSamples(Input& file, const WaveInfo& wav, uint64_t frames
     std::vector<float> result;
     result.reserve(size_t(frames * WHISPER_SAMPLE_RATE / wav.rate));
     QByteArray buffer(int(wav.rate * wav.channels * 2), Qt::Uninitialized);
+#ifndef SCRIBA_BLOOD
     unsigned left = wav.rate;
     double sum = 0;
+#endif
     while (frames) {
         const auto count = std::min<uint64_t>(frames, wav.rate);
         const auto bytes = qint64(count * wav.channels * 2);
         if (file.read(buffer.data(), bytes) != bytes) fail("WAV truncado: " + file.fileName());
+#ifdef SCRIBA_BLOOD
+        static_assert(WHISPER_SAMPLE_RATE == 16000);
+        const auto offset = result.size();
+        const size_t produced = count * WHISPER_SAMPLE_RATE / wav.rate;
+        result.resize(offset + produced);
+        if (!blood_checked(scriba_resample(reinterpret_cast<const uint8_t*>(buffer.constData()),
+                size_t(bytes), wav.rate, wav.channels, produced ? result.data() + offset : nullptr,
+                produced))) fail("Falha na conversão PCM: " + file.fileName());
+#else
         auto data = buffer.constData();
         for (uint64_t i = 0; i < count; ++i) {
             int mono = 0;
@@ -707,6 +718,7 @@ std::vector<float> readSamples(Input& file, const WaveInfo& wav, uint64_t frames
                 }
             }
         }
+#endif
         frames -= count;
     }
     return result;
@@ -1058,10 +1070,18 @@ double decode(whisper_context* context, Timeline& timeline, const QString& path,
         fail("Idioma Whisper inválido: " + cfg.language);
     // The legacy "0" selects the application default. whisper.cpp
     // v1.8.2 rejects more than WHISPER_MAX_DECODERS (8) hypotheses.
+#ifdef SCRIBA_BLOOD
+    const int beam = blood_checked(scriba_whisper_beam(cfg.beamSize));
+#else
     const int beam = cfg.beamSize == 0 ? 3 : std::clamp(cfg.beamSize, 1, 8);
+#endif
     auto opts = whisper_full_default_params(beam == 1 ? WHISPER_SAMPLING_GREEDY : WHISPER_SAMPLING_BEAM_SEARCH);
+#ifdef SCRIBA_BLOOD
+    opts.n_threads = blood_checked(scriba_threads(cfg.cpuThreads, cfg.cpuThreads > 0 ? 0 : availableCpuThreads(), false));
+#else
     opts.n_threads = cfg.cpuThreads > 0 ? std::min(64, cfg.cpuThreads)
                                         : std::clamp(availableCpuThreads() - 1, 1, 6);
+#endif
     opts.beam_search.beam_size = beam;
     if (beam == 1) opts.greedy.best_of = 1;
     opts.language = language.isEmpty() ? "auto" : language.constData();
@@ -1150,7 +1170,11 @@ QStringList speechBackends() {
 
 static int tinyThreads(const SpeechOptions& opts) {
     const auto limit=availableCpuThreads();
+#ifdef SCRIBA_BLOOD
+    return blood_checked(scriba_threads(opts.cpuThreads, limit, true));
+#else
     return opts.cpuThreads>0 ? std::min(opts.cpuThreads,limit) : std::clamp(limit/3,1,4);
+#endif
 }
 
 void prepareTinySpeech(const QString& path,const SpeechOptions& opts) {

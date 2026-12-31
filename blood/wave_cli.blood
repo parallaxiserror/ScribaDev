@@ -1,0 +1,85 @@
+namespace scriba
+
+priv fn issue(path: str, msg: str) -> bool needs { std.os.Libc } {
+    std.os.write_stderr("$path: $msg\n")
+    false
+}
+
+priv fn trim_decimal(s: str, end: u64) -> str {
+    let n = end
+    while n > 0 && s.byte(n-1) == 48 { n -= 1 }
+    if n > 0 && s.byte(n-1) == 46 { n -= 1 }
+    s[0..n].clone()
+}
+
+// Same six significant digits as the original CLI's defaultfloat.
+priv fn seconds_text(value: f64) -> str {
+    if value == 0.0 { return "0" }
+    let power = value.log10().floor().to_i32()
+    let s = ""
+    if power >= -4 && power < 6 {
+        std.text.push_f64_ties_even(mut s,value,(5 - power).to_u8())
+        if s == "1000000" { return "1e+06" }
+        if power < 5 { return trim_decimal(s,s.len()) }
+        return s
+    }
+    std.text.push_f64_sci(mut s,value,5)
+    let e = s.find("e") catch { std.NotFound {} => return s.clone() }
+    "${trim_decimal(s,e)}${s[e..s.len()]}"
+}
+priv fn inspect(fd: std.os.Fd, path: str, fix: bool) -> bool needs { std.os.Libc } fails { std.os.Errno } {
+    let h = Vec.filled<u8>(44,0)
+    if fd.read(mut h)? != 44 || !wave_format(h) {
+        return issue(path,"formato diferente de PCM16 ScribaDev")
+    }
+    let end = fd.lseek(0, std.os.SEEK_END)?
+    if end < 44 { return issue(path,"falha de E/S no WAV") }
+    let bytes = end - 44
+    let channels = le16(h,22)
+    let rate = le32(h,24)
+    let frames = bytes / (2 * channels)
+    let duration = bytes.to_f64() / (2.0 * channels.to_f64() * rate.to_f64())
+    let stale = wave_stale(h,bytes)
+    if fix && stale {
+        if !wave_patch(mut h,bytes) { return issue(path,"gravação excede o limite do RIFF") }
+        for p in [4u64,40] {
+            if fd.pwrite(h[p..p+4],p)? != 4 { return issue(path,"falha de E/S no WAV") }
+        }
+    }
+    let state = if !stale { "ok" } else if fix { "repaired" } else { "stale" }
+    let seconds = seconds_text(duration)
+    std.os.print("$path\t$rate Hz\t$channels ch\t$frames frames\t$seconds s\t$state\n")?
+    true
+}
+
+priv fn process_wave(path: str, fix: bool) -> bool needs { std.os.Libc } {
+    let flags = if fix { std.os.O_RDWR } else { std.os.O_RDONLY }
+    let fd = std.os.open(path,flags,0) catch { std.os.Errno { code } => return issue(path,"erro $code ao abrir o WAV") }
+    let ok = inspect(fd,path,fix) catch { std.os.Errno { code } => issue(path,"erro de E/S $code no WAV") }
+    std.os.close(move fd) catch { std.os.Errno { code } => return issue(path,"erro $code ao fechar o WAV") }
+    ok
+}
+
+pub fn main() {
+    provide { std.sys.Host, std.os.Libc } {
+        let args = std.os.args()
+        if args.len() < 2 || (args[0] != "inspect" && args[0] != "repair") {
+            std.os.write_stderr("scriba-wav inspect|repair mic.wav [loopback.wav ...]\n")
+            std.os.exit(2)
+            return
+        }
+        let status: u8 = 0
+        for i in 1..args.len() {
+            if !process_wave(args[i],args[0] == "repair") { status = 1 }
+        }
+        if status != 0 { std.os.exit(status) }
+    }
+}
+
+
+test "duration formatting" {
+    assert seconds_text(20.2591875) == "20.2592"
+    assert seconds_text(0.5) == "0.5"
+    assert seconds_text(0.0000625) == "6.25e-05"
+    assert seconds_text(1000000.0) == "1e+06"
+}

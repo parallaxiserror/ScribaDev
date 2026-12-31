@@ -95,11 +95,18 @@ inline WaveInfo inspect_wave(const std::string& path, bool fix) {
     auto file = open_wave(path, fix ? "r+b" : "rb");
     auto fp = file.get();
     std::string h(44, '\0');
+#ifdef SCRIBA_BLOOD
+    const auto* header = reinterpret_cast<const uint8_t*>(h.data());
+    if (std::fread(h.data(), 1, 44, fp) != 44 ||
+        !blood_checked(scriba_wave_format(header, h.size()))) return {};
+    unsigned channels = get(h,22,2), rate = get(h,24);
+#else
     if (std::fread(h.data(), 1, 44, fp) != 44 || h.compare(0,4,"RIFF") ||
         h.compare(8,8,"WAVEfmt ") || get(h,16) != 16 || get(h,20,2) != 1 ||
         get(h,34,2) != 16 || h.compare(36,4,"data")) return {};
     unsigned channels = get(h,22,2), rate = get(h,24);
     if (!channels || !rate || get(h,32,2) != channels*2) return {};
+#endif
     wave_io(std::fseek(fp, 0, SEEK_END) == 0);
 #ifdef _MSC_VER
     auto end = _ftelli64(fp);
@@ -108,7 +115,11 @@ inline WaveInfo inspect_wave(const std::string& path, bool fix) {
 #endif
     wave_io(end >= 44);
     auto bytes = uint64_t(end-44);
+#ifdef SCRIBA_BLOOD
+    bool stale = blood_checked(scriba_wave_stale(header, h.size(), bytes));
+#else
     bool stale = get(h,40) != bytes || get(h,4) != bytes+36;
+#endif
     if (stale && fix) {
         patch_sizes(h, bytes);
         update_wave(fp,h);

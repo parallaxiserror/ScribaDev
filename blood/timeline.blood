@@ -1,0 +1,60 @@
+namespace scriba
+
+@repr(C)
+@derive(Copy)
+pub struct Span { first: f64, second: f64 }
+
+priv fn ordered(times: [Span]) -> bool {
+    for i in 1..times.len {
+        if times[i].first < times[i-1].first { return false }
+    }
+    true
+}
+
+// Keep original speaker order on ties. Only skip a finished prefix when
+// subsequent segments cannot move backwards (imports may be unordered).
+@export("scriba_assign")
+pub fn assign(segments: [Span], voices: [Span], mut out: [i32]) -> bool {
+    if out.len != segments.len { return false }
+    let sorted = ordered(voices)
+    let forward = sorted && ordered(segments)
+    let first: u64 = 0
+    for j in 0..segments.len {
+        let s = segments[j]
+        if forward {
+            while first < voices.len && voices[first].second <= s.first { first += 1 }
+        }
+        let best: f64 = 0.0
+        let index: i32 = -1
+        for i in first..voices.len {
+            let v = voices[i]
+            if sorted && v.first >= s.second { break }
+            let overlap = std.num.min(s.second, v.second) - std.num.max(s.first, v.first)
+            if overlap > best {
+                best = overlap
+                index = i.to_i32()
+            }
+        }
+        out[j] = index
+    }
+    true
+}
+
+@export("scriba_characters")
+pub fn characters(text: [u8]) -> u64 {
+    let n: u64 = 0
+    for b in text {
+        if b < 128 || b >= 192 { n += 1 }
+    }
+    n
+}
+
+test "unsorted, tie and empty voices" {
+    let a = Span { first: 1.0, second: 3.0 }
+    let b = Span { first: 3.0, second: 4.0 }
+    let out = Vec.filled<i32>(2, 0)
+    assert assign([b,a],[a,a,b],mut out)
+    assert out[0] == 2 && out[1] == 0
+    assert assign([a,b],[],mut out)
+    assert out[0] == -1 && out[1] == -1
+}

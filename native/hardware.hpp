@@ -1,5 +1,6 @@
 #pragma once
 #include "speech.hpp"
+#include "blood_bridge.hpp"
 #include <QtCore/QStringList>
 
 namespace scriba::pure {
@@ -45,12 +46,20 @@ struct SpeechRecommendation {
 inline SpeechRecommendation recommendSpeech(const Hardware& machine,bool installed=false) {
     SpeechRecommendation choice;
     const auto& h=machine;
-    if (h.nvidia && h.vramMB>=3000 && h.backends.contains("cuda")) {
+#ifdef SCRIBA_BLOOD
+    const auto recommendation=blood_checked(scriba_recommend(h.cores,h.ramGB,h.nvidia,h.vramMB,
+        h.appleSilicon,h.backends.contains("cuda"),h.backends.contains("metal")));
+#else
+    const int recommendation=h.nvidia && h.vramMB>=3000 && h.backends.contains("cuda") ? 4 :
+        h.appleSilicon && h.backends.contains("metal") ? 3 :
+        h.ramGB>=16 && h.cores>=8 ? 2 : h.ramGB>=8 ? 1 : 0;
+#endif
+    if (recommendation==4) {
         choice.model=defaultModel;
         choice.device="auto";
         choice.reasons<<QString("GPU NVIDIA com %1 GB de VRAM: transcrição acelerada por CUDA com o modelo large-v3-turbo.")
             .arg(h.vramMB/1024.,0,'f',1);
-    } else if (h.appleSilicon && h.backends.contains("metal")) {
+    } else if (recommendation==3) {
         choice.model=defaultModel;
         choice.device="auto";
         choice.reasons<<"Apple Silicon: transcrição acelerada por Metal com o modelo large-v3-turbo.";
@@ -64,10 +73,10 @@ inline SpeechRecommendation recommendSpeech(const Hardware& machine,bool install
         else if (h.nvidia && !h.vramMB)
             choice.reasons<<"Não foi possível medir a memória da GPU. Recomendamos usar a CPU.";
         auto prefix=(h.nvidia || h.appleSilicon || !h.gpuName.isEmpty()) ? QString("Nesta máquina: ") : QString("Sem GPU dedicada: ");
-        if (h.ramGB>=16 && h.cores>=8) {
+        if (recommendation==2) {
             choice.model="medium";
             choice.reasons<<prefix+"o modelo medium é o melhor equilíbrio qualidade/velocidade nesta CPU.";
-        } else if (h.ramGB>=8) {
+        } else if (recommendation==1) {
             choice.model="small";
             choice.reasons<<prefix+"o modelo small mantém a transcrição rápida na CPU.";
         } else {

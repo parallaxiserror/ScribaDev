@@ -12,7 +12,7 @@ app="$stage/ScribaDev-Nativo.app"
 if [[ -e "$app" ]]; then echo "Escolha um STAGE_DIR novo" >&2; exit 1; fi
 cmake -DSCRIBA_BUNDLE_TURBO="${BUNDLE_TURBO:-OFF}" -P tools/speech_model.cmake
 cmake -P tools/speech_archives.cmake
-cmake -S native -B "$build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$qt" -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=14.2 -DBUILD_TESTING=ON -DSCRIBA_METAL="${SCRIBA_METAL:-ON}" -DSCRIBA_DIARIZATION=ON
+cmake -S native -B "$build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$qt" -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=14.2 -DBUILD_TESTING=ON -DSCRIBA_BLOOD="${SCRIBA_BLOOD:-OFF}" -DSCRIBA_METAL="${SCRIBA_METAL:-ON}" -DSCRIBA_DIARIZATION=ON
 cmake --build "$build" --config Release --parallel 4
 export QT_QPA_FONTDIR="/System/Library/Fonts/Supplemental"
 ctest --test-dir "$build" -C Release -j 3 --output-on-failure --timeout 180
@@ -29,6 +29,9 @@ if [[ "${BUNDLE_TURBO:-OFF}" = ON ]]; then
     cp build/speech/ggml-large-v3-turbo.bin "$resources/models/"
 fi
 cp LICENSE THIRD-PARTY-LICENSES.md native/vendor/toml.LICENSE "$build/archive-codecs/archive-audio.LICENSE" "$resources/"
+if [[ "${SCRIBA_BLOOD:-OFF}" = ON ]]; then
+    cp -R native/vendor/blood "$resources/blood-licenses"
+fi
 icons="$build/scriba.iconset"
 mkdir -p "$icons"
 for size in 16 32 128 256 512; do

@@ -1,4 +1,5 @@
 #pragma once
+#include "blood_bridge.hpp"
 #include <algorithm>
 #include <cstdlib>
 #include <limits>
@@ -335,21 +336,32 @@ inline std::vector<std::pair<int,int>> conflicts(const std::vector<Entry>& rows)
 constexpr int last_minute = 1439;
 
 inline int round_minutes(int minutes, long long step, int direction) {
+#ifdef SCRIBA_BLOOD
+    return blood_checked(scriba_round_minutes(minutes, step, direction));
+#else
     if (step <= 0) return minutes;
     auto rest = minutes % step;
     auto down = minutes - rest;
     if (rest && (direction > 0 || (direction == 0 && 2*rest >= step)))
         return int(std::min<long long>(down+step, last_minute));
     return int(down);
+#endif
 }
 
 inline std::pair<int,int> suggest(int start, int end, bool crossed, double elapsed,
         double recorded, double minimum, long long step) {
+#ifdef SCRIBA_BLOOD
+    int finish = -1;
+    const int begin = blood_checked(scriba_suggest(start, end, crossed, elapsed, recorded,
+                                                    minimum, step, &finish));
+    return {begin, finish};
+#else
     if (elapsed <= 0 || (recorded ? recorded : elapsed) < minimum * 60) return {-1,-1};
     int a = round_minutes(start,step,0);
     int b = crossed ? last_minute : round_minutes(end,step,0);
     if (a >= last_minute) return {-1,-1};
     if (b <= a) b = a + int(std::clamp<long long>(step, 1, last_minute-a));
     return {a,b};
+#endif
 }
 }

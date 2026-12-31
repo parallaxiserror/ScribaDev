@@ -1,4 +1,5 @@
 #pragma once
+#include "blood_bridge.hpp"
 #include <string>
 #include <vector>
 #include <utility>
@@ -18,6 +19,12 @@ struct Poll {
     double now, deadline, since, maximum, threshold, gap;
 
     Action decide(bool observed) const {
+#ifdef SCRIBA_BLOOD
+        static_assert(int(ReadTitle) == int(scriba_Action_ReadTitle));
+        return static_cast<Action>(blood_checked(scriba_decide(idle, grace, active, different,
+            changed, closed, held, window, has_title, same, observed, now, deadline, since,
+            maximum, threshold, gap)));
+#else
         if (idle) return active ? Begin : Wait;
         if (!active) {
             if (grace && now < deadline) return Wait;
@@ -39,6 +46,7 @@ struct Poll {
             return threshold > 0 && has_title && !same ? SplitCycle : Cycle;
         }
         return now - since > maximum ? Timeout : Wait;
+#endif
     }
 };
 

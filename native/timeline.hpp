@@ -1,4 +1,5 @@
 #pragma once
+#include "blood_bridge.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -11,13 +12,21 @@
 namespace scriba {
 using std::string;
 using std::vector;
+#ifdef SCRIBA_BLOOD
+using Span = scriba_Span;
+#else
 using Span = std::pair<double, double>;
+#endif
 
 // Python measures text limits in Unicode code points, not UTF-8 bytes.
 inline size_t characters(const string& text) {
+#ifdef SCRIBA_BLOOD
+    return blood_checked(scriba_characters(reinterpret_cast<const uint8_t*>(text.data()), text.size()));
+#else
     return std::count_if(text.begin(), text.end(), [](unsigned char c) {
         return (c & 0xc0) != 0x80;
     });
+#endif
 }
 
 struct Turn {
@@ -109,7 +118,9 @@ inline double pause_before(const vector<Span>& turns, double mark, double window
     vector<Span> speech;
     for (auto span : turns)
         if (span.second > cursor && span.first < mark) speech.push_back(span);
-    std::sort(speech.begin(), speech.end());
+    std::sort(speech.begin(), speech.end(), [](auto a, auto b) {
+        return a.first < b.first || (a.first == b.first && a.second < b.second);
+    });
     for (auto [start, end] : speech) {
         if (start - cursor > longest) {
             longest = start - cursor;
@@ -143,6 +154,13 @@ public:
 };
 
 inline vector<int> assign(const vector<Span>& segments, const vector<Span>& voices) {
+#ifdef SCRIBA_BLOOD
+    vector<int> result(segments.size());
+    if (!blood_checked(scriba_assign(segments.data(), segments.size(), voices.data(), voices.size(),
+                                     result.data(), result.size())))
+        throw std::logic_error("falha na atribuição dos locutores");
+    return result;
+#else
     vector<int> result;
     result.reserve(segments.size());
     auto by_start = [](const Span& a, const Span& b) { return a.first < b.first; };
@@ -168,5 +186,6 @@ inline vector<int> assign(const vector<Span>& segments, const vector<Span>& voic
         result.push_back(index);
     }
     return result;
+#endif
 }
 } // namespace scriba

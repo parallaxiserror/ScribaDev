@@ -3,6 +3,7 @@ param(
     [string]$Qt = $env:QT_ROOT_DIR,
     [string]$Build,
     [string]$Stage = 'dist/cpp9/scribadev',
+    [switch]$Blood,
     [switch]$Cuda,
     [string]$CudaToolkit=$env:CUDA_PATH,
     [string]$CudaArchitectures='75-virtual;86-real;89-real',
@@ -16,6 +17,7 @@ $ErrorActionPreference='Stop'
 $environment=[Environment]::GetEnvironmentVariables()
 Push-Location (Split-Path -Parent $PSScriptRoot)
 try {
+if (!$Build -and $Blood) { $Build=if($Cuda){'build/blood-cuda'}else{'build/blood-cpu'} }
 if (!$Build) { $Build=if($Cuda){'build/cuda9'}else{'build/release9'} }
 if (!$Qt) { $Qt="$PWD/build/qt/6.11.3/msvc2022_64" }
 $Qt=(Resolve-Path -LiteralPath $Qt).Path
@@ -39,7 +41,7 @@ if (!$SkipBuild -or $BundleTurbo) {
 if (!$SkipBuild) {
     cmake -P tools/speech_archives.cmake
     Test-ScribaExit 'Codecs de áudio'
-    $options=@("-DSCRIBA_CUDA=$($Cuda.IsPresent)",'-DSCRIBA_DIARIZATION=ON')
+    $options=@("-DSCRIBA_BLOOD=$($Blood.IsPresent)","-DSCRIBA_CUDA=$($Cuda.IsPresent)",'-DSCRIBA_DIARIZATION=ON')
     if($Cuda){
         if(!$CudaToolkit){$CudaToolkit='build/cuda135'}
         $toolkit=(Resolve-Path -LiteralPath $CudaToolkit).Path.Replace('\','/')
@@ -59,10 +61,18 @@ if (!$SkipBuild) {
 }
 $source=if(Test-Path "$Build/build.ninja"){$Build}else{"$Build/Release"}
 $stagePath=[IO.Path]::GetFullPath($Stage,$PWD.Path)
+if ($SkipBuild) {
+    $compiledWithBlood = [bool](Select-String -LiteralPath "$Build/CMakeCache.txt" -Pattern '^SCRIBA_BLOOD:BOOL=(ON|TRUE|1)$' -Quiet)
+    if($Blood.IsPresent -ne $compiledWithBlood){ throw 'O modo -Blood precisa corresponder ao build selecionado.' }
+}
 if (Test-Path -LiteralPath $stagePath) { throw "Escolha um diretório -Stage novo para evitar misturar versões em $stagePath" }
 New-Item -ItemType Directory -Path $stagePath | Out-Null
 $names=@('ScribaDevApp.exe','scribadev.exe','scriba-wav.exe','scriba_desktop.dll','Qt6Core.dll','Qt6Network.dll',
     'Qt6Svg.dll','Qt6Widgets.dll','Qt6Gui.dll','whisper.LICENSE','assets','qt')
+if ($Blood) {
+    $names+='scriba_blood.dll'
+    Copy-Item -LiteralPath 'native/vendor/blood' -Destination "$stagePath/blood-licenses" -Recurse
+}
 foreach($item in $names){Copy-Item -LiteralPath "$source/$item" -Destination $stagePath -Recurse}
 # Only package the declared models, even after an incremental build.
 New-Item -ItemType Directory -Path "$stagePath/models" | Out-Null
@@ -89,7 +99,7 @@ if(Test-Path "$Build/archive-codecs/archive-audio.LICENSE"){
 if($BundleTurbo){
     Copy-Item -LiteralPath 'build/speech/ggml-large-v3-turbo.bin' -Destination "$stagePath/models"
 }
-if($Ftlc) {
+if($Ftlc -and !$Blood) {
     $env:FTLC_CACHE_DIR="$PWD/build/ftlc-cache"
     & $Ftlc -o "$Build/check-ftlc.exe" native/check.cpp
     Test-ScribaExit 'FTLC'
@@ -112,7 +122,7 @@ $crt=Get-ChildItem "$vs/VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT" -Directory | Sor
 if(!$crt){throw 'Bibliotecas redistribuíveis do MSVC ausentes.'}
 Copy-Item "$($crt.FullName)/msvcp*.dll","$($crt.FullName)/vcruntime*.dll","$($crt.FullName)/concrt*.dll" -Destination $stagePath
 if (Get-ChildItem -LiteralPath $stagePath -Recurse -File | Where-Object { $_.Name -match '(?i)python|pyside|shiboken|cython|pyinstaller|\.py[cdx]?$' }) { throw 'Dependência indevida no pacote' }
-cmake "-Druntime=$stagePath" -P native/check_qt_runtime.cmake
+cmake "-Druntime=$stagePath" "-Dblood=$($Blood.IsPresent)" -P native/check_qt_runtime.cmake
 Test-ScribaExit 'Dependências Qt do pacote'
 $oldPath=$env:PATH
 $oldLocal=$env:LOCALAPPDATA

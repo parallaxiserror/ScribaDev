@@ -1,0 +1,60 @@
+namespace scriba_gui
+
+extern service Win {
+    fn filename(module: u64, @ptr mut path: [u16], capacity: u32) -> u32 = "GetModuleFileNameW"
+    fn load(@ptr path: [u16], file: u64, flags: u32) -> u64 = "LoadLibraryExW"
+    fn symbol(module: u64, name: std.ffi.CStr) -> u64 = "GetProcAddress"
+    fn command() -> u64 = "GetCommandLineW"
+    fn split(command: u64, mut argc: i32) -> u64 = "CommandLineToArgvW"
+    fn free(buffer: u64) -> u64 = "LocalFree"
+    fn handle(kind: i32) -> u64 = "GetStdHandle"
+    fn write(handle: u64, msg: std.ffi.CStr, size: u32, mut written: u32, async_io: u64) -> i32 = "WriteFile"
+    @indirect fn start(address: u64, @ptr exe: [u16], argc: i32, argv: u64) -> i32
+}
+
+priv fn parent_end(path: [u16], n: u64) -> u64 {
+    let end = n
+    while end > 0 && path[end-1] != 92 && path[end-1] != 47 { end -= 1 }
+    end
+}
+
+test "only load from the absolute executable directory" {
+    assert parent_end([69,58,92,82,47,67,0],6) == 5
+    assert parent_end([69,58,92,67,0],4) == 3
+    assert parent_end([65,66,67,0],3) == 0
+}
+
+priv fn run() -> i32 needs { Win, std.Unsafe } {
+    let exe = Vec.filled<u16>(32768,0)
+    let n = Win.filename(0,mut exe,32768).to_u64()
+    if n == 0 || n >= 32768 { return 1 }
+    let end = parent_end(exe,n)
+    if end == 0 { return 1 }
+    let path = exe.slice(0,end)
+    std.utf16.utf8_to_utf16_into("scriba_desktop.dll",mut path)
+    path.push(0)
+    // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS
+    let module = Win.load(path,0,0x1100)
+    if module == 0 { return 1 }
+    let address = Win.symbol(module,c"scriba_start")
+    if address == 0 { return 1 }
+    let count: i32 = 0
+    let args = Win.split(Win.command(),mut count)
+    if args == 0 { return 1 }
+    let status = Win.start(address,exe,count,args)
+    let _ = Win.free(args)
+    status
+}
+
+pub fn main() {
+    provide { std.Unsafe, Win, std.os.Libc } {
+        let code = run()
+        if code != 0 {
+            let written: u32 = 0
+            let _ = Win.write(Win.handle(-12),c"ScribaDev: falha ao iniciar a interface.\n",
+                "ScribaDev: falha ao iniciar a interface.\n".len().to_u32(),mut written,0)
+            if code > 0 && code < 256 { std.os.exit(code.to_u8()) }
+            std.os.exit(1)
+        }
+    }
+}

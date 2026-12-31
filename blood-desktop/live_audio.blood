@@ -83,9 +83,9 @@ fn live_tiny_step(api: TinyLiveApi, m: Compact, s: Speech, mut r: LiveReader, mu
     // Two channels share one inference worker. Reserve half the audio
     // interval for the other channel when estimating processing pressure.
     r.busy = elapsed(start)*32000.0 >= samples.to_f64()
-    r.since_phrase += n
-    if !lines.turns.is_empty() { r.since_phrase = 0 }
-    else if !cursor.tiny.partial.is_empty() { r.since_phrase = r.rate }
+    // Keep the first second granular even after a one-word hypothesis.
+    // Jumping to a full second on that first word delays its next revision.
+    r.since_phrase = if lines.turns.is_empty() { std.num.min(r.rate,r.since_phrase+n) } else { 0 }
     n != 0
 }
 

@@ -1,6 +1,6 @@
 # Porte experimental para Blood
 
-A branch `port/blood` parte de `cef122f`, depois do lançamento v1.5. A compilação padrão sem `SCRIBA_BLOOD` continua disponível para comparar o comportamento. O [desktop independente em Blood](blood/desktop14.md) tem build próprio sem Qt, com resultados de desempenho e uma auditoria visual. As seções a seguir documentam as implementações anteriores com Qt. Nenhuma alteração deste experimento foi publicada na v1.5.
+A branch `port/blood` parte de `cef122f`, depois do lançamento v1.5. A compilação padrão sem `SCRIBA_BLOOD` continua disponível para comparar o comportamento. O [desktop independente em Blood](blood/desktop21.md) tem build próprio sem Qt, distribuição Windows unificada, CUDA sob demanda, Metal integrado no macOS ARM64, resultados de desempenho e uma auditoria visual. A [revisão r6](blood/desktop14.md) documenta os antigos pacotes separados. As seções a seguir documentam as implementações anteriores com Qt. Nenhuma alteração deste experimento foi publicada na v1.5.
 
 A [terceira etapa do porte](blood/ledger.md) traz apontamentos e planilhas em Blood, vocabulário ao vivo, temas, testes de Whisper e medições atualizadas.
 

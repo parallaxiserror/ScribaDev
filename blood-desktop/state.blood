@@ -4,6 +4,8 @@ namespace scriba_cli
 enum Panel { Chat, Editor, Author, Home, Notes, Read, People, Hours, Add, Settings, Log, Setup, Services, Transcribe }
 
 enum Event {
+    TrayPoll
+    Hide
     AutomaticCount
     AskTimeout
     Dialog(str)
@@ -61,6 +63,8 @@ enum Event {
 }
 
 struct Desk {
+    hidden: bool = false
+    has_tray: bool = false
     dialog: str = ""
     fault: str = ""
     task_group: u64 = 0
@@ -194,6 +198,12 @@ fn save_settings(d: Desk) needs { std.sys.Env, std.sys.Fs } fails { DbError } {
 fn handle(mut d: Desk, move e: Event) needs { Screen, Voices, Power, Tiny, Library, std.sys.Process, Audio, Decoder, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Clock, std.Unsafe, Sql, Platform } fails { DbError } {
     d.message = ""
     match move e {
+        .TrayPoll => return
+        .Hide => { if d.has_tray { d.hidden = true
+                d.reopen = true
+            }
+            return
+        }
         .AutomaticCount => { d.speakers = 0
             d.dialog = ""
             return

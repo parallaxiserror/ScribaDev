@@ -1,0 +1,95 @@
+namespace scriba_cli
+
+@repr(C)
+struct TrayAbi { tag: u8 }
+extern service StatusBar {
+    fn send(hwnd: u64, msg: u32, w: u64, l: i64) -> i64 = "SendMessageW"
+    fn window(flags: u32, @ptr kind: [u16], name: u64, style: u32, x: i32, y: i32, w: i32, h: i32, owner: u64, menu: u64, instance: u64, param: u64) -> u64 = "CreateWindowExW"
+    fn destroy(handle: u64) -> i32 = "DestroyWindow"
+    fn hook(hwnd: u64, cb: std.ffi.CFn<TrayAbi>, id: u64, data: u64) -> i32 = "SetWindowSubclass"
+    fn next(hwnd: u64, msg: u32, w: u64, l: i64) -> i64 = "DefSubclassProc"
+    @c_symbol("scriba_tray_message")
+    fn callback() -> std.ffi.CFn<TrayAbi>
+    fn popup() -> u64 = "CreatePopupMenu"
+    fn append(menu: u64, flags: u32, id: u64, @ptr label: [u16]) -> i32 = "AppendMenuW"
+    fn dispose(menu: u64) -> i32 = "DestroyMenu"
+    fn active(hwnd: u64) -> i32 = "SetForegroundWindow"
+    fn cursor(@ptr mut point: [i32]) -> i32 = "GetCursorPos"
+    fn pick(menu: u64, flags: u32, x: i32, y: i32, reserved: i32, hwnd: u64, rect: u64) -> i32 = "TrackPopupMenu"
+    fn notify(action: u32, @ptr data: [u64]) -> i32 = "Shell_NotifyIconW"
+}
+extern service StatusMenu {
+    fn module(instance: u64) -> u64 = "GetModuleHandleW"
+    fn icon(module: u64, resource: u64) -> u64 = "LoadIconW"
+    fn put(hwnd: u64, index: i32, value: u64) -> u64 = "SetWindowLongPtrW"
+    fn post(hwnd: u64, msg: u32, w: u64, l: i64) -> i32 = "PostMessageW"
+}
+
+// The callback only records a command. Mutating Desk or closing the UI here
+// would re-enter the Blood renderer from a nested Win32 message loop.
+@c_fn("scriba_tray_message")
+fn tray_message(hwnd: u64, msg: u32, w: u64, l: i64, id: u64, menu: u64) -> i64 needs { StatusBar, StatusMenu } {
+    if msg != 32779 { return StatusBar.next(hwnd,msg,w,l) }
+    if l == 514 { let _ = StatusMenu.put(hwnd,-21,1) }
+    if l == 517 || l == 123 {
+        let p = Vec.filled<i32>(2,0)
+        if StatusBar.cursor(mut p) == 0 { return 0 }
+        let _ = StatusBar.active(hwnd)
+        let choice = StatusBar.pick(menu,258,p[0],p[1],0,hwnd,0)
+        if choice > 0 { let _ = StatusMenu.put(hwnd,-21,choice.to_u64()) }
+        let _ = StatusMenu.post(hwnd,0,0,0)
+    }
+    0
+}
+
+fn notify_data(tray: Tray, active: bool) -> Vec<u64> {
+    let data = Vec.filled<u64>(122,0)
+    data[0] = 976
+    data[1] = tray.owner
+    data[2] = 0x700000001
+    data[3] = 32779
+    data[4] = tray.icon
+    let tip = link_text(if active { "ScribaDev · Gravando" } else { "ScribaDev" })
+    for i in 0..tip.len() { data[5+i/4] |= tip[i].to_u64() << ((i%4)*16) }
+    data
+}
+
+fn remove_tray(tray: Tray) needs { StatusBar } {
+    if tray.owner != 0 {
+        let _ = StatusBar.notify(2,notify_data(tray,false))
+        let _ = StatusBar.destroy(tray.owner)
+    }
+    if tray.menu != 0 { let _ = StatusBar.dispose(tray.menu) }
+}
+
+fn install_tray(active: bool, hours: bool) -> Tray needs { StatusBar, StatusMenu, std.Unsafe, Platform } {
+    let module = StatusMenu.module(0)
+    let owner = StatusBar.window(128,link_text("STATIC"),0,0x80000000,0,0,0,0,0,0,module,0)
+    if owner == 0 { return Tray {} }
+    let menu = StatusBar.popup()
+    let icon = StatusMenu.icon(module,1)
+    if icon == 0 { icon = StatusMenu.icon(0,32512) }
+    let tray = Tray { owner, menu, icon }
+    if menu != 0 && StatusBar.hook(owner,StatusBar.callback(),1,menu) != 0 {
+        for row in tray_actions(active,hours) {
+            let _ = StatusBar.append(menu,0,row.id,link_text(row.title))
+        }
+        if StatusBar.notify(0,notify_data(tray,active)) != 0 { return tray }
+    }
+    remove_tray(tray)
+    Tray {}
+}
+
+fn read_tray(tray: Tray) -> u64 needs { StatusMenu } {
+    if tray.owner == 0 { return 0 }
+    StatusMenu.put(tray.owner,-21,0)
+}
+
+test "Windows notify layout is x64 NOTIFYICONDATAW" {
+    let data = notify_data(Tray { owner: 17, icon: 42 },true)
+    assert data.len()*8 == data[0] && data[1] == 17 && data[4] == 42
+}
+
+fn invoke_tray(bar: Tray) needs { StatusBar } {
+    let _ = StatusBar.send(bar.owner,32779,1,514)
+}

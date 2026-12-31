@@ -8,8 +8,8 @@ Package {
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
     ]
     ffi: Ffi {
-        symbols: ["sqlite3_*","scriba_*","_NSGetArgc","_NSGetArgv","_NSGetExecutablePath","realpath",
+        symbols: ["objc_getClass","sel_registerName","objc_allocateClassPair","objc_registerClassPair","objc_disposeClassPair","class_addMethod","objc_msgSend","scriba_tray_action","sqlite3_*","scriba_*","_NSGetArgc","_NSGetArgv","_NSGetExecutablePath","realpath",
             "dlopen","dlsym","IOPSCopyPowerSourcesInfo","IOPSGetProvidingPowerSourceType","CFRelease","CFStringGetCString","dlclose","AXIsProcessTrusted","AXUIElementCreateApplication","AXUIElementSetMessagingTimeout","AXUIElementCopyAttributeValue","CFStringCreateWithCString","CFGetTypeID","CFArrayGetTypeID","CFStringGetTypeID","CFArrayGetCount","CFArrayGetValueAtIndex","SecKeychainFindGenericPassword","SecKeychainItemFreeContent","sysctlbyname","@indirect","fflush"]
-        macos: Link { libs: ["sqlite3"], frameworks: ["ApplicationServices","Security","IOKit","CoreFoundation"] }
+        macos: Link { libs: ["sqlite3","objc"], frameworks: ["ApplicationServices","Security","IOKit","CoreFoundation"] }
     }
 }

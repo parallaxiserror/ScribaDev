@@ -1,0 +1,49 @@
+namespace scriba_cli
+
+struct Tray { owner: u64 = 0, menu: u64 = 0, icon: u64 = 0 }
+struct MenuEntry { id: u64, title: str }
+
+fn tray_actions(active: bool, hours: bool) -> Vec<MenuEntry> {
+    let items = [MenuEntry { id: 1, title: "Abrir ScribaDev" }, MenuEntry { id: 2, title: "Notas" },
+        MenuEntry { id: 3, title: "Pendências" }]
+    if hours { items.push(MenuEntry { id: 4, title: "Apontamento de horas" }) }
+    items.push(MenuEntry { id: 5, title: "Log" })
+    items.push(MenuEntry { id: 6, title: "Novidades" })
+    items.push(MenuEntry { id: 7, title: "Configurações" })
+    items.push(MenuEntry { id: 8, title: if active { "Parar gravação" } else { "Gravar agora" } })
+    if active {
+        items.push(MenuEntry { id: 9, title: "Nova call (dividir gravação)" })
+        items.push(MenuEntry { id: 10, title: "Capturar tela" })
+    }
+    items.push(MenuEntry { id: 11, title: "Modo compacto" })
+    items.push(MenuEntry { id: 12, title: "Sair do ScribaDev" })
+    items
+}
+
+fn tray_event(mut d: Desk, id: u64) -> Event {
+    if id == 8 { return .Record }
+    if id == 9 { return .Restart }
+    if id == 10 { return .Shot }
+    if id == 12 { return .Quit }
+    d.hidden = false
+    d.compact = id == 11
+    d.reopen = true
+    if id == 3 || id == 6 {
+        d.panel = .Home
+        d.task_group = 0
+        d.task_search = ""
+        return .Dialog(if id == 3 { "pending" } else { "news" })
+    }
+    let page: Panel = if id == 2 { .Notes } else if id == 4 { .Hours } else if id == 5 { .Log }
+        else if id == 7 { .Settings } else { .Home }
+    .Go(page)
+}
+
+test "tray only enables capture and split while recording" {
+    assert tray_actions(true,true).len() == 12
+    for row in tray_actions(false,false) { assert row.id != 9 && row.id != 10 && row.id != 4 }
+    let d = fresh()
+    d.hidden = true
+    let _ = tray_event(mut d,3)
+    assert d.reopen && !d.hidden && d.panel == .Home
+}

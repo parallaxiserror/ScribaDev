@@ -1,0 +1,97 @@
+namespace scriba_cli
+
+@repr(C)
+struct MenuAbi { tag: u8 }
+
+extern service StatusBar {
+    fn cls(name: std.ffi.CStr) -> u64 = "objc_getClass"
+    fn sel(name: std.ffi.CStr) -> u64 = "sel_registerName"
+    fn subclass(parent: u64, name: std.ffi.CStr, extra: u64) -> u64 = "objc_allocateClassPair"
+    fn register(kind: u64) = "objc_registerClassPair"
+    fn discard(kind: u64) = "objc_disposeClassPair"
+    fn add(kind: u64, sel: u64, fnptr: std.ffi.CFn<MenuAbi>, types: std.ffi.CStr) -> i8 = "class_addMethod"
+    @c_symbol("scriba_tray_action")
+    fn callback() -> std.ffi.CFn<MenuAbi>
+    fn send(obj: u64, sel: u64, value: u64) -> u64 = "objc_msgSend"
+}
+extern service StatusMenu {
+    @indirect fn length(addr: u64, obj: u64, sel: u64, width: f64) -> u64
+    @indirect fn string(addr: u64, obj: u64, sel: u64, @ptr bytes: [u8]) -> u64
+    @indirect fn item(addr: u64, obj: u64, sel: u64, title: u64, action: u64, shortcut: u64) -> u64
+}
+
+fn status_get(obj: u64, name: std.ffi.CStr) -> u64 needs { StatusBar } {
+    StatusBar.send(obj,StatusBar.sel(name),0)
+}
+
+// This target lives on AppKit's main thread. Deliver the selection after the
+// modal menu returns instead of changing the current window during tracking.
+@c_fn("scriba_tray_action")
+fn menu_selection(target: u64, action: u64, sender: u64) needs { StatusBar } {
+    let _ = StatusBar.send(target,StatusBar.sel(c"setTag:"),status_get(sender,c"tag"))
+}
+
+fn status_target() -> u64 needs { StatusBar } {
+    let kind = StatusBar.cls(c"ScribaBloodMenuTarget")
+    if kind == 0 {
+        kind = StatusBar.subclass(StatusBar.cls(c"NSButton"),c"ScribaBloodMenuTarget",0)
+        if kind == 0 { return 0 }
+        if StatusBar.add(kind,StatusBar.sel(c"scribaSelect:"),StatusBar.callback(),c"v@:@") == 0 {
+            StatusBar.discard(kind)
+            return 0
+        }
+        StatusBar.register(kind)
+    }
+    status_get(kind,c"new")
+}
+
+fn remove_tray(tray: Tray) needs { StatusBar } {
+    if tray.icon != 0 {
+        let bar = status_get(StatusBar.cls(c"NSStatusBar"),c"systemStatusBar")
+        let _ = StatusBar.send(bar,StatusBar.sel(c"removeStatusItem:"),tray.icon)
+        let _ = status_get(tray.icon,c"release")
+    }
+    let _ = status_get(tray.menu,c"release")
+    let _ = status_get(tray.owner,c"release")
+}
+
+fn status_label(fp: u64, value: str) -> u64 needs { StatusBar, StatusMenu, std.Unsafe } {
+    StatusMenu.string(fp,StatusBar.cls(c"NSString"),StatusBar.sel(c"stringWithUTF8String:"),terminated(value))
+}
+
+fn install_tray(active: bool, hours: bool) -> Tray needs { StatusBar, StatusMenu, std.Unsafe, Platform } {
+    let fp = Platform.symbol(0xfffffffffffffffe,c"objc_msgSend")
+    if fp == 0 { return Tray {} }
+    let pool = status_get(StatusBar.cls(c"NSAutoreleasePool"),c"new")
+    defer { let _ = status_get(pool,c"drain") }
+    let owner = status_target()
+    let menu = status_get(StatusBar.cls(c"NSMenu"),c"new")
+    let bar = status_get(StatusBar.cls(c"NSStatusBar"),c"systemStatusBar")
+    let icon = StatusMenu.length(fp,bar,StatusBar.sel(c"statusItemWithLength:"),-1.0)
+    let _ = status_get(icon,c"retain")
+    let tray = Tray { owner, menu, icon }
+    if owner == 0 || menu == 0 || icon == 0 { remove_tray(tray)
+        return Tray {}
+    }
+    let button = status_get(icon,c"button")
+    let _ = StatusBar.send(button,StatusBar.sel(c"setTitle:"),status_label(fp,if active { "● Scriba" } else { "Scriba" }))
+    let add = StatusBar.sel(c"addItemWithTitle:action:keyEquivalent:")
+    let empty = status_label(fp,"")
+    for row in tray_actions(active,hours) {
+        let item = StatusMenu.item(fp,menu,add,status_label(fp,row.title),StatusBar.sel(c"scribaSelect:"),empty)
+        let _ = StatusBar.send(item,StatusBar.sel(c"setTag:"),row.id)
+        let _ = StatusBar.send(item,StatusBar.sel(c"setTarget:"),owner)
+    }
+    let _ = StatusBar.send(icon,StatusBar.sel(c"setMenu:"),menu)
+    tray
+}
+
+fn read_tray(tray: Tray) -> u64 needs { StatusBar } {
+    let value = status_get(tray.owner,c"tag")
+    if value != 0 { let _ = StatusBar.send(tray.owner,StatusBar.sel(c"setTag:"),0) }
+    value
+}
+
+fn invoke_tray(bar: Tray) needs { StatusBar } {
+    let _ = StatusBar.send(bar.menu,StatusBar.sel(c"performActionForItemAtIndex:"),0)
+}

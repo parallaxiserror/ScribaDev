@@ -165,6 +165,7 @@ fn home(d: Desk, mut v: ui.View<Event>, t: Ink) {
         v.text("services","  〉   Serviços",t.accent)
         v.on_click(.Go(.Services))
         v.space()
+        if d.has_tray { v.button_styled("tray","Ocultar",t.gear,.Hide) }
         v.button_styled("compact","Modo compacto",t.gear,.Compact)
         if d.hours { v.button_styled("times","Apontamentos",t.btn,.Go(.Hours)) }
     }

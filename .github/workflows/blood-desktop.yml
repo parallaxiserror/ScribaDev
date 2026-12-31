@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-26]
+        os: [windows-latest, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -34,6 +34,11 @@ jobs:
         run: cmake -S blood-desktop -B build/desk -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=14.2 -DSCRIBA_METAL=ON -DSCRIBA_DIARIZATION=ON -DSCRIBA_DIARIZATION_TEST=ON -DSCRIBA_WHISPER_TEST_DIR=build/speech
       - run: cmake --build build/desk --config Release --parallel 4
       - run: ctest --test-dir build/desk -C Release --output-on-failure -j 3
+      - if: runner.os == 'macOS'
+        name: Exercise AppKit menu dispatch on Apple Silicon
+        run: |
+          test "$(uname -m)" = arm64
+          build/desk/scribadev --check-tray
       - shell: pwsh
         run: |
           $cli = if ($IsWindows) { "build/desk/scribadev.exe" } else { "build/desk/scribadev" }

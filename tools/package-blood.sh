@@ -1,11 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
-mode="${3:-native}"
-case "$mode" in
-    native) test "$(uname -sm)" = "Darwin arm64" ;;
-    --cross-check) test "$(uname -s)" = Darwin && test -n "${2:-}" ;;
-    *) exit 2 ;;
-esac
+if [[ $# -gt 2 || "$(uname -sm)" != "Darwin arm64" ]]; then
+    echo "Packaging requires a native Apple Silicon host. Usage: $0 [build-directory] [output.zip]" >&2
+    exit 2
+fi
 cd "$(dirname "$0")/.."
 build="${1:-build/desk}"
 out="${2:-dist/ScribaDev-Blood-macos-arm64.zip}"
@@ -53,16 +51,12 @@ done
 
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
-if [[ "$mode" == native ]]; then
-    export HOME="$(cd "$stage" && pwd)/profile"
-    mkdir -p "$HOME"
-    "$contents/MacOS/ScribaDevApp" doctor --ui
-    "$contents/MacOS/scribadev" --check-worker
-    cmake "-Dcli=$(cd "$contents" && pwd)/MacOS/scribadev" "-Dwhisper=$PWD/build/speech" \
-        "-Dremote=$PWD/build/diarization-sdk/1-two-speakers-en.wav" -Dcodecs=ON -P blood-desktop/integration.cmake
-else
-    echo "SDK verification only. No application code executed."
-fi
+export HOME="$(cd "$stage" && pwd)/profile"
+mkdir -p "$HOME"
+"$contents/MacOS/ScribaDevApp" doctor --ui
+"$contents/MacOS/scribadev" --check-worker
+cmake "-Dcli=$(cd "$contents" && pwd)/MacOS/scribadev" "-Dwhisper=$PWD/build/speech" \
+    "-Dremote=$PWD/build/diarization-sdk/1-two-speakers-en.wav" -Dcodecs=ON -P blood-desktop/integration.cmake
 mkdir -p "$(dirname "$out")"
 test ! -e "$out"
 ditto -c -k --keepParent "$app" "$out"

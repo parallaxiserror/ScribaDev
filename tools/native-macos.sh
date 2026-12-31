@@ -14,6 +14,12 @@ cmake -DSCRIBA_BUNDLE_TURBO="${BUNDLE_TURBO:-OFF}" -P tools/speech_model.cmake
 cmake -P tools/speech_archives.cmake
 cmake -S native -B "$build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$qt" -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=14.2 -DBUILD_TESTING=ON -DSCRIBA_BLOOD="${SCRIBA_BLOOD:-OFF}" -DSCRIBA_METAL="${SCRIBA_METAL:-ON}" -DSCRIBA_DIARIZATION=ON
 cmake --build "$build" --config Release --parallel 4
+for binary in "$build/ScribaDevApp.app/Contents/MacOS/ScribaDevApp" "$build/scribadev" "$build/check-tiny-session"; do
+    if [[ "$(lipo -archs "$binary")" != arm64 ]]; then
+        echo "Executável nativo arm64 obrigatório: $binary" >&2
+        exit 1
+    fi
+done
 export QT_QPA_FONTDIR="/System/Library/Fonts/Supplemental"
 ctest --test-dir "$build" -C Release -j 3 --output-on-failure --timeout 180
 mkdir -p "$stage"
@@ -53,11 +59,43 @@ for plugin in platforms/libqoffscreen.dylib iconengines/libqsvgicon.dylib; do
         fi
     fi
 done
-for binary in "$app/Contents/MacOS/"{ScribaDevApp,scribadev} "$app/Contents/Frameworks/libscriba_desktop.dylib"; do
-    lipo "$binary" -verify_arch arm64
-done
+# Qt frameworks, helpers, platform plugins and third-party SDKs may be fat
+# even when the launchers were compiled exclusively for arm64. Never modify
+# the downloaded SDK or follow framework symlinks outside the staged app.
+manifest=$(mktemp)
+trap 'rm -f "$manifest"' EXIT
+arm64_bundle() {
+    local bundle=$1 mode=$2 binary kind slices
+    find "$bundle" -type f -print0 > "$manifest"
+    while IFS= read -r -d '' binary; do
+        kind=$(LC_ALL=C /usr/bin/file -b "$binary")
+        case "$kind" in
+            *Mach-O*) ;;
+            *)
+                if [[ "$binary" == *.dylib ]]; then
+                    echo "Biblioteca inválida: $binary" >&2
+                    exit 1
+                fi
+                continue
+                ;;
+        esac
+        slices=$(lipo -archs "$binary")
+        if [[ "$slices" != arm64 && "$mode" = thin && " $slices " == *" arm64 "* ]]; then
+            lipo "$binary" -thin arm64 -output "$binary.arm64"
+            chmod "$(stat -f '%Lp' "$binary")" "$binary.arm64"
+            mv -f "$binary.arm64" "$binary"
+            slices=$(lipo -archs "$binary")
+        fi
+        if [[ "$slices" != arm64 ]]; then
+            echo "O pacote exige apenas arm64: $binary ($slices)" >&2
+            exit 1
+        fi
+    done < "$manifest"
+}
+arm64_bundle "$app" thin
 codesign --force --deep --sign - "$app"
 codesign --verify --deep --strict "$app"
+arm64_bundle "$stage" verify
 if find "$app" -iname '*python*' -o -iname '*pyside*' -o -iname '*.py' | grep -q .; then exit 1; fi
 env -u DYLD_LIBRARY_PATH -u QT_PLUGIN_PATH QT_QPA_PLATFORM=offscreen "$app/Contents/MacOS/scribadev" --check-runtime
 "$build/check-providers" "$app/Contents/MacOS/scribadev" "$PWD/tests/fixtures/reuniao_exemplo"
@@ -94,5 +132,6 @@ ditto -c -k --sequesterRsrc --keepParent "$app" "$scratch/$base.zip"
 ditto -x -k "$scratch/$base.zip" "$scratch/test"
 restored="$scratch/test/ScribaDev-Nativo.app"
 codesign --verify --deep --strict "$restored"
+arm64_bundle "$restored" verify
 env -u DYLD_LIBRARY_PATH -u QT_PLUGIN_PATH HOME="$profile" QT_QPA_PLATFORM=offscreen "$restored/Contents/MacOS/scribadev" --check-runtime
 mv "$scratch/$base.zip" "$out/$base.zip"

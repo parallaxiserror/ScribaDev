@@ -1,5 +1,22 @@
 cmake_minimum_required(VERSION 3.21)
+# Set the slice before CMake probes the compiler. A universal Qt SDK is
+# acceptable as input, but neither translated builds nor fat targets are.
+if(CMAKE_HOST_APPLE)
+    execute_process(COMMAND /usr/bin/uname -m OUTPUT_VARIABLE scriba_host_arch
+        OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+    if(NOT scriba_host_arch STREQUAL "arm64")
+        message(FATAL_ERROR "ScribaDev requires a native Apple Silicon toolchain on macOS.")
+    endif()
+    if(CMAKE_OSX_ARCHITECTURES AND NOT CMAKE_OSX_ARCHITECTURES STREQUAL "arm64")
+        message(FATAL_ERROR "Only CMAKE_OSX_ARCHITECTURES=arm64 is supported.")
+    endif()
+    set(CMAKE_OSX_ARCHITECTURES arm64 CACHE STRING "Native macOS architecture" FORCE)
+endif()
 project(ScribaDevNative VERSION 1.5.0 LANGUAGES CXX)
+if(APPLE AND (NOT CMAKE_HOST_APPLE OR NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin"
+        OR NOT CMAKE_HOST_SYSTEM_PROCESSOR STREQUAL "arm64" OR NOT CMAKE_OSX_ARCHITECTURES STREQUAL "arm64"))
+    message(FATAL_ERROR "The macOS build requires native Apple Silicon and an arm64 target.")
+endif()
 include(CTest)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

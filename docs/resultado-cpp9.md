@@ -76,23 +76,19 @@ No [Windows do GitHub](https://github.com/parallaxiserror/ScribaDev/actions/runs
 
 Nos perfis de teste do Windows, o `doctor` das três versões confirmou TinyASR, o arquivo `en-es-it-pt.tzf` e a execução em CPU. Nos dois ZIPs da .3, `doctor --ui` retornou `UI OK` e `doctor --export` gerou arquivos ZIP legíveis. Em um perfil sem pesos o diagnóstico mostrou arquivo indisponível. Com os pesos locais do Large v3 Turbo, o pacote CUDA detectou a RTX 4070 e selecionou CUDA. O diagnóstico mostra a presença e a seleção do modelo. Para validar o conteúdo do plugin, use `components --model tinyasr --check`.
 
-No [macOS Intel](https://github.com/parallaxiserror/ScribaDev/actions/runs/52800071024/job/163434990977), os 14 testes passaram em 112,69 s. O diagnóstico detectou Metal e CPU. O runner verificou o DMG, o download real, o reconhecimento em português nas duas faixas, a diarização e a invalidação do cache. A preparação do TinyASR levou 563 ms e a mediana de cinco transcrições com o modelo em memória foi 1.129,76 ms. A comparação com o binário embarcado e com Whisper Tiny foi executada no Windows.
-
 No [macOS 26 em Apple Silicon](https://github.com/parallaxiserror/ScribaDev/actions/runs/52800071024/job/163458391682), a reexecução do mesmo commit da tag `v1.4.28-native.3` passou nos 14 testes em 31,71 s. A primeira tentativa tinha sido cancelada por falta de capacidade do GitHub. A CLI retornou `UI OK`, o `doctor` detectou Metal e CPU e o Whisper transcreveu duas faixas com Metal sem recorrer à CPU. O TinyASR foi baixado sob demanda. O teste confirmou TinyLID em português nas duas faixas, diarização, reutilização do motor e rejeição dos componentes adulterados. A preparação levou 178 ms e a mediana das cinco transcrições com o motor carregado foi 509,25 ms nesse runner.
 
-O [DMG para Apple Silicon](https://github.com/parallaxiserror/ScribaDev/releases/download/v1.4.28-native.3/ScribaDev-Nativo-1.4.28-native.3-arm64.dmg) passou no `hdiutil verify`. O aplicativo tem assinatura local ad hoc, sem notarização. A inspeção dos cabeçalhos Mach-O confirmou ARM64 em `ScribaDevApp`, `scribadev` e `libscriba_desktop.dylib`. As 20 dependências nativas verificadas incluem ARM64 e x86_64. O [SHA-256 do DMG](https://github.com/parallaxiserror/ScribaDev/releases/download/v1.4.28-native.3/ScribaDev-Nativo-1.4.28-native.3-arm64.dmg.sha256) é `40a6207b83a7ed8f1d4241ace2aed6acb18114dac48d685eeaf1f2adb2df8497`.
+O [DMG para Apple Silicon](https://github.com/parallaxiserror/ScribaDev/releases/download/v1.4.28-native.3/ScribaDev-Nativo-1.4.28-native.3-arm64.dmg) passou no `hdiutil verify`. O aplicativo tem assinatura local ad hoc, sem notarização. A inspeção dos cabeçalhos Mach-O confirmou ARM64 em `ScribaDevApp`, `scribadev` e `libscriba_desktop.dylib`. O [SHA-256 do DMG](https://github.com/parallaxiserror/ScribaDev/releases/download/v1.4.28-native.3/ScribaDev-Nativo-1.4.28-native.3-arm64.dmg.sha256) é `40a6207b83a7ed8f1d4241ace2aed6acb18114dac48d685eeaf1f2adb2df8497`.
 
 ## Versão 1.4.28-native.2 · Plugin sob demanda
 
-A [compilação do plugin](https://github.com/parallaxiserror/ScribaDev/actions/runs/52793082729) validou a API 10 e os símbolos necessários no Windows x64 e no macOS Intel. O arquivo universal contém as arquiteturas x86_64 e arm64. Os sete [arquivos publicados](https://github.com/parallaxiserror/ScribaDev/releases/tag/tinyasr-api10-r1) tiveram seus hashes conferidos. Cada plataforma baixa seis deles, incluindo as licenças. O download soma 37,31 MiB no Windows e 38,70 MiB no Mac.
+A [compilação do plugin](https://github.com/parallaxiserror/ScribaDev/actions/runs/52793082729) validou a API 10 e os símbolos necessários no Windows x64. Os [arquivos publicados na época](https://github.com/parallaxiserror/ScribaDev/releases/tag/tinyasr-api10-r1) tiveram seus hashes conferidos. Cada plataforma baixa seis deles, incluindo as licenças. O download soma 37,31 MiB no Windows e 38,70 MiB no Mac.
 
 No Windows 11 x64, a suíte local de CPU passou nos 17 testes em 17,61 s. Em uma pasta sem Qt, o CTest identificou as bibliotecas ausentes e bloqueou o teste visual antes da inicialização. O teste de cancelamento da janela de download preservou as configurações. O FTLC compilou a verificação do núcleo e a ferramenta WAV.
 
 O teste com o ZIP extraído usou um perfil vazio e o PATH restrito ao Windows. A CLI baixou, verificou e instalou os arquivos. O TinyLID detectou português nos dois canais. A transcrição continha os rótulos de microfone e participante remoto, com dados de diarização. A verificação rejeitou adulterações dos componentes, inclusive substituições de mesmo tamanho da biblioteca e do TinyLID. Também testamos a instalação por pasta local.
 
 A validação no Windows da [versão 1.4.28-native.2](https://github.com/parallaxiserror/ScribaDev/releases/tag/v1.4.28-native.2) passou nos 16 testes em 18,53 s e confirmou o fluxo com o plugin e a instalação silenciosa. O teste adicional da suíte local usa uma gravação com dois locutores.
-
-No macOS Intel, a [revisão fcc5143](https://github.com/parallaxiserror/ScribaDev/commit/fcc51432ad228a3989016648fee6185ccdb9e09e) passou nos 14 testes em 130,19 s. O runner verificou o DMG, carregou o plugin publicado e confirmou o português nos dois canais, a transcrição, a diarização e as verificações de integridade. O binário universal do plugin inclui ARM64, mas esse teste carregou a versão x86_64. O GitHub cancelou a execução em Apple Silicon sem iniciar nenhuma etapa por falta de capacidade de execução ARM64. A pré-release do aplicativo para Mac inclui somente a edição Intel.
 
 A edição CUDA para arquitetura 8.9 levou 7 min 26 s na etapa Ninja com seis tarefas, sem contar configuração e testes. A suíte local passou nos 18 testes em 18,32 s, incluindo o modo sem CUDA. O diagnóstico do pacote reconheceu a NVIDIA GeForce RTX 4070 Laptop GPU. O TinyASR continua usando CPU em ambas as edições.
 
@@ -164,12 +160,6 @@ O pacote gerou 360 imagens de 45 estados com quatro temas nas escalas de 100% e 
 | Assistente de vozes | 8 |
 
 [Contagens de pixels por tela](comparacao-visual-cpp9.csv). Na medição anterior, 332 imagens coincidiam. A identificação da versão na tela inicial e durante a gravação acrescentou 16 diferenças. O conteúdo das demais telas varia com os componentes nativos disponíveis e a configuração da diarização local. A comparação visual não determina o percentual de funcionalidades implementadas.
-
-## macOS Intel
-
-O primeiro teste em macOS Intel da [revisão c8940cb](https://github.com/parallaxiserror/ScribaDev/commit/c8940cb976ef875206a826c8e45db65a78bc9e32) passou nos 14 casos em 142,02 s. O aplicativo empacotado retornou `UI OK`, e o teste de transcrição usou Metal sem retornar à CPU. A criação da imagem de disco falhou com `Resource busy`. O script passou a repetir a operação, verificar a imagem e oferecer um ZIP verificado caso o DMG continue indisponível.
-
-Na [revisão publicada da v1.4.28-native.1](https://github.com/parallaxiserror/ScribaDev/commit/ce0b97594cd2dcd203d0f2f41612241ff17572ef), os 14 testes passaram em 117,31 s, e o teste de duas faixas de áudio confirmou o uso de Metal. O DMG passou em `hdiutil verify`. Após o download, os 115 arquivos da imagem passaram na verificação de integridade. O ensaio Metal usa pesos de teste e um ambiente virtualizado diferente do Windows, o que impede uma comparação direta com a tabela de CUDA.
 
 ## Validações pendentes
 

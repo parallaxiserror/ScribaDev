@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [port/blood]
-    paths: ['blood/**', 'blood-cli/**', 'blood-desktop/**', 'native/**', 'tools/**', '.github/workflows/blood-desktop.yml']
+    paths: ['blood/**', 'blood-cli/**', 'blood-desktop/**', 'native/**', 'tools/**', 'tests/fixtures/reuniao_exemplo/mic.wav', '.github/workflows/blood-desktop.yml']
 permissions:
   contents: read
 jobs:
@@ -57,6 +57,38 @@ jobs:
       - if: runner.os == 'macOS'
         run: cmake -S blood-desktop -B build/desk -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=14.2 -DSCRIBA_METAL=ON -DSCRIBA_DIARIZATION=ON -DSCRIBA_DIARIZATION_TEST=ON -DSCRIBA_WHISPER_TEST_DIR=build/speech
       - run: cmake --build build/desk --config Release --parallel 4
+      - if: runner.os == 'macOS'
+        name: Exercise TinyASR Live and TinyLID on Apple Silicon
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test "$(lipo -archs build/desk/scribadev)" = arm64
+          payload="$RUNNER_TEMP/tiny-live-payload"
+          mkdir -p "$payload"
+          origin=https://github.com/parallaxiserror/ScribaDev/releases/download/tinyasr-api10-r1
+          for asset in libtinyasr-arm64.dylib en-es-it-pt.tzf.qz silero_vad.onnx.qz tinylid.bin.qz LICENSE silero.LICENSE; do
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              --connect-timeout 15 --max-time 120 --retry 3 "$origin/$asset" -o "$payload/${asset/-arm64.dylib/.dylib}"
+          done
+          test "$(lipo -archs "$payload/libtinyasr.dylib")" = arm64
+          # The CLI checks pinned sizes and SHA-256 digests before installation.
+          pwsh -NoProfile -NonInteractive -File tools/test-blood-tiny-live.ps1 \
+            -Exe build/desk/scribadev -Payload "$payload"
+          echo "TinyASR Live passed on Apple Silicon with pt and TinyLID auto, two tracks, revised partials and final drain." >> "$GITHUB_STEP_SUMMARY"
+      - if: runner.os == 'macOS'
+        name: Exercise every AppKit menu entry on Apple Silicon
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          testdir="$(mktemp -d "$RUNNER_TEMP/appkit.XXXXXXXX")"
+          cp build/desk/src/*.blood build/desk/src/package.lock "$testdir/"
+          cp tools/check-appkit.blood "$testdir/main.blood"
+          (cd "$testdir" && blood build scriba_cli.main --offline -o "$RUNNER_TEMP/check-appkit")
+          test "$(lipo -archs "$RUNNER_TEMP/check-appkit")" = arm64
+          "$RUNNER_TEMP/check-appkit"
+          echo "AppKit menu dispatch passed for all recording and time tracking states." >> "$GITHUB_STEP_SUMMARY"
       - run: ctest --test-dir build/desk -C Release --output-on-failure -j 3
       - shell: pwsh
         run: |

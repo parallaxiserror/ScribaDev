@@ -1,6 +1,6 @@
 namespace scriba_cli
 
-// The CI-only entry point runs on a macOS Intel runner. Create NSApplication
+// This CI entry point runs on Apple Silicon. Create NSApplication
 // directly so the status item can be exercised without opening a Metal window.
 pub fn main() -> u8 {
     provide { StatusBar, StatusMenu, std.Unsafe, Platform } {

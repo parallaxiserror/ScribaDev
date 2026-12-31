@@ -10,6 +10,7 @@ param(
 )
 $ErrorActionPreference='Stop'
 $cli=(Resolve-Path -LiteralPath $Exe).Path
+$revision=if($IsMacOS){"api10-r1-arm64"}else{"api10-r1"}
 $worker=(Resolve-Path -LiteralPath $WorkerExe).Path
 $payloadDir=(Resolve-Path -LiteralPath $Payload).Path
 $wave=[IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $Fixture).Path)
@@ -50,7 +51,7 @@ try{
         $info.CreateNoWindow=$true
         $info.ArgumentList.Add('--stream-preview')
         $info.ArgumentList.Add($job.FullName)
-        $info.ArgumentList.Add("$profileDir/plugins/tinyasr/api10-r1/en-es-it-pt.tzf")
+        $info.ArgumentList.Add("$profileDir/plugins/tinyasr/$revision/en-es-it-pt.tzf")
         $info.ArgumentList.Add($language)
         $p=[Diagnostics.Process]::Start($info)
         try{

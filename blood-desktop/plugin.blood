@@ -6,7 +6,7 @@ fn tiny_assets() -> Vec<Asset> {
     let binary = if flavor() == .Windows {
         Asset { name: "tinyasr.dll", size: 1186816, digest: "26029e0d8dff70ded9cab27db2644fe014864a4f2126ee897042ee9a3cfedb49" }
     } else {
-        Asset { name: "libtinyasr.dylib", size: 2640448, digest: "ea2bc02e23ba8e45e2ecfba9efbeb218ff8a9daa3af402d3bfe888b95114e6b9" }
+        Asset { name: "libtinyasr.dylib", size: 1133120, digest: "43d9fd678fb5a7bd6f2f51fad1ed9563bf6ab229fd80dba31694852579c71a4c" }
     }
     [binary,Asset { name: "en-es-it-pt.tzf", size: 36923569, digest: "93d31b5893148bc52012611ad0075fd84d1b51eee5b32bac8fca39fa1c8afdf3",
         packed: 32125012, packed_digest: "6f8570d1475c8a39aa26243d131e65a8cbd8a34dc1d5f1f2224f2a38fd1a3e7f" },
@@ -19,7 +19,7 @@ fn tiny_assets() -> Vec<Asset> {
 }
 
 fn tiny_folder() -> str needs { std.sys.Env } {
-    std.path.join(profile(),"plugins/tinyasr/api10-r1")
+    std.path.join(profile(),if flavor() == .Windows { "plugins/tinyasr/api10-r1" } else { "plugins/tinyasr/api10-r1-arm64" })
 }
 
 fn valid_asset(data: [u8], size: u64, digest: str) -> bool {
@@ -70,7 +70,8 @@ fn tiny_fetch(file: Asset, local: str) -> Vec<u8> needs { std.sys.Process, std.s
     if !local.is_empty() {
         data = local_asset(std.path.join(local,name),size)?
     } else {
-        let url = "https://github.com/parallaxiserror/ScribaDev/releases/download/tinyasr-api10-r1/$name"
+        let remote = if name == "libtinyasr.dylib" { "libtinyasr-arm64.dylib" } else { name.clone() }
+        let url = "https://github.com/parallaxiserror/ScribaDev/releases/download/tinyasr-api10-r1/$remote"
         let curl = if flavor() == .Windows { std.path.join(std.sys.Env.var_non_empty("SystemRoot") ?? "C:/Windows","System32/curl.exe") } else { "/usr/bin/curl" }
         if !std.path.is_abs_in(flavor(),curl) { fail .Query }
         let cmd = std.sys.command(curl)

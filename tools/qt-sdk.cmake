@@ -11,6 +11,12 @@ if(CMAKE_HOST_WIN32)
     set(qtbase 68be61b613b963daf206834fdcc57dd3b84baff3082e50679e5846ca4a7a8b86)
     set(qtsvg e8c789e1a059601dd82114dd9560952891e7c8e94e1cb291166eb61d74800353)
 elseif(CMAKE_HOST_APPLE)
+    execute_process(COMMAND /usr/bin/uname -m OUTPUT_VARIABLE host_arch
+        OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+    if(NOT host_arch STREQUAL "arm64")
+        message(FATAL_ERROR "The macOS SDK requires Apple Silicon")
+    endif()
+    # Upstream archive identifiers are fixed by Qt. Deploy arm64 only.
     set(os mac_x64)
     set(repository qt6_6113)
     set(package clang_64)

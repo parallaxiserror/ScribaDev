@@ -105,7 +105,12 @@ struct Download {
     // and resume with a range request or restart that file on HTTP 200.
     QByteArray fetch(const Asset& a) {
         QByteArray data;
+#ifdef Q_OS_MACOS
+        const auto name=a.remote()==QStringLiteral("libtinyasr.dylib")
+            ? QStringLiteral("libtinyasr-arm64.dylib") : a.remote();
+#else
         const auto name=a.remote();
+#endif
         if (gui) phase->setText("Baixando "+name);
         else std::cout<<"Baixando "<<name.toStdString()<<std::endl;
         do {

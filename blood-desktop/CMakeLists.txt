@@ -1,5 +1,16 @@
 cmake_minimum_required(VERSION 3.24)
 project(ScribaBlood VERSION 1.5.0 LANGUAGES NONE)
+if(APPLE)
+    if(NOT CMAKE_HOST_APPLE OR CMAKE_CROSSCOMPILING OR NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+        message(FATAL_ERROR "ScribaDev for macOS requires a native Apple Silicon host")
+    endif()
+    execute_process(COMMAND /usr/bin/uname -m OUTPUT_VARIABLE host_arch
+        OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+    if(NOT host_arch STREQUAL "arm64" OR (CMAKE_OSX_ARCHITECTURES AND NOT CMAKE_OSX_ARCHITECTURES STREQUAL "arm64"))
+        message(FATAL_ERROR "ScribaDev requires macOS arm64 for both host and target")
+    endif()
+    set(CMAKE_OSX_ARCHITECTURES arm64)
+endif()
 include(CTest)
 option(SCRIBA_ENGINE "Include the offline whisper.cpp engine" ON)
 if(SCRIBA_ENGINE)
@@ -76,30 +87,6 @@ if(SCRIBA_ENGINE)
             "$<TARGET_FILE_DIR:scriba_whisper>/whisper.LICENSE" VERBATIM)
 endif()
 
-# A macOS SDK running on Intel can link the Blood ARM64 objects and all
-# native engines even when Actions cannot allocate an Apple Silicon host.
-if(SCRIBA_APPLE_OBJECTS)
-    if(NOT APPLE OR NOT CMAKE_OSX_ARCHITECTURES STREQUAL "arm64" OR BUILD_TESTING)
-        message(FATAL_ERROR "Cross-link only supports macOS arm64 with BUILD_TESTING=OFF")
-    endif()
-    set(bin "${CMAKE_CURRENT_BINARY_DIR}/scribadev")
-    file(GLOB objects CONFIGURE_DEPENDS "${SCRIBA_APPLE_OBJECTS}/*.o")
-    file(GLOB_RECURSE hosts CONFIGURE_DEPENDS "${SCRIBA_APPLE_OBJECTS}/native/*.m" "${SCRIBA_APPLE_OBJECTS}/native/*.c")
-    if(NOT objects OR NOT hosts)
-        message(FATAL_ERROR "Missing Blood ARM64 objects or desktop host")
-    endif()
-    add_custom_command(OUTPUT "${bin}"
-        COMMAND xcrun clang -target arm64-apple-macos14.2 -std=c2x -fobjc-arc -O2
-            ${hosts} ${objects} -o "${bin}" -lm -lsqlite3 -lobjc
-            -framework Foundation -framework AppKit -framework Metal -framework QuartzCore
-            -framework CoreText -framework CoreGraphics -framework ImageIO -framework Carbon
-            -framework UniformTypeIdentifiers -framework CoreVideo -framework IOSurface
-            -framework ApplicationServices -framework Security -framework IOKit -framework CoreFoundation
-        DEPENDS ${hosts} ${objects} VERBATIM)
-    add_custom_target(blood-desktop ALL DEPENDS "${bin}")
-    include(install.cmake)
-    return()
-endif()
 find_program(BLOOD_EXECUTABLE blood REQUIRED)
 option(SCRIBA_BLOOD_OFFLINE "Use cached packages" OFF)
 set(app_version "${PROJECT_VERSION}")
@@ -107,9 +94,7 @@ set(cli "${CMAKE_CURRENT_SOURCE_DIR}/../blood-cli")
 set(core "${CMAKE_CURRENT_SOURCE_DIR}/../blood")
 set(package "${CMAKE_CURRENT_BINARY_DIR}/src")
 file(MAKE_DIRECTORY "${package}")
-if(SCRIBA_EMIT_APPLE_IR)
-    set(platform macos)
-elseif(WIN32)
+if(WIN32)
     set(platform windows)
     set(suffix ".exe")
     configure_file(../scriba/assets/scriba.ico "${package}/scriba.ico" COPYONLY)
@@ -150,14 +135,6 @@ else()
 endif()
 if(NOT SCRIBA_BLOOD_OFFLINE)
     execute_process(COMMAND "${BLOOD_EXECUTABLE}" pkg fetch WORKING_DIRECTORY "${package}" COMMAND_ERROR_IS_FATAL ANY)
-endif()
-if(SCRIBA_EMIT_APPLE_IR)
-    add_custom_target(apple-ir ALL
-        COMMAND "${BLOOD_EXECUTABLE}" check --offline --all-errors
-        COMMAND "${BLOOD_EXECUTABLE}" build scriba_cli.main --offline
-                --emit ir --target aarch64-apple-darwin -o "${CMAKE_CURRENT_BINARY_DIR}/ir"
-        WORKING_DIRECTORY "${package}" VERBATIM)
-    return()
 endif()
 set(bin "${CMAKE_CURRENT_BINARY_DIR}/scribadev${suffix}")
 add_custom_command(OUTPUT "${bin}"

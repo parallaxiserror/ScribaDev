@@ -17,6 +17,20 @@ A partir de `1.4.28-native.2`, abra **Configurações → Transcrição → Comp
 
 O TinyASR usa a CPU. A opção automática usa o TinyLID para identificar português, espanhol, italiano ou inglês por canal. É possível escolher o idioma manualmente. A separação dos participantes continua a cargo do módulo de diarização do ScribaDev.
 
+### Transcrição ao vivo com TinyASR
+
+Na revisão de desenvolvimento, selecione **TinyASR** no modo local, conclua a instalação do plugin opcional e marque **Transcrever ao vivo** em **Configurações → Transcrição**. Salve as preferências e inicie uma nova gravação. Para ver as falas no Qt, expanda a janela se estiver usando a barra compacta. No Blood, a barra também mostra a última linha.
+
+O texto com reticências é provisório. O TinyASR pode atualizar as últimas palavras antes de confirmar a fala. Cada fonte de áudio tem sua própria sessão. Quando a gravação termina, o aplicativo envia o áudio que falta, finaliza as sessões e descarta as hipóteses provisórias. A transcrição final e a diarização continuam disponíveis no processamento da reunião. Durante a gravação, os rótulos indicam o canal de áudio.
+
+Com o idioma automático, o TinyLID analisa até três segundos iniciais de cada canal. O áudio usado nessa etapa também entra no reconhecimento. Definir o idioma manualmente dispensa essa espera. O TinyASR usa CPU, inclusive nos pacotes com aceleração de Whisper.
+
+Para acompanhar pelo terminal, execute `scribadev live --desde 10m --json`. Para selecionar a reunião, use `scribadev live --pasta "CAMINHO_DA_REUNIÃO" --json`. Uma linha com `"partial": true` substitui a hipótese anterior daquele canal. Ao consumir o resultado, atualize a visualização usando a resposta atual para evitar repetições.
+
+A implementação usa as sessões da [API 10 do TinyASR](https://github.com/dkaraush/tinyasr/blob/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/include/tinyasr.h) e segue o comportamento de revisão de texto da [demonstração web](https://dkaraush.github.io/tinyasr/web/).
+
+### Comparação dos modelos
+
 A comparação usa [FLEURS em português do projeto TinyASR](https://dkaraush.github.io/tinyasr/benchmark.html). WER mede erros por palavra e CER por caractere. Taxas menores indicam menos erros nesse conjunto de 399 a 400 áudios por modelo. O Whisper Medium fica sem pontuação porque ele não participou da mesma avaliação. Os números são referências publicadas e podem variar em reuniões reais.
 
 Para instalar, verificar ou importar os arquivos de um computador conectado, use a CLI.
@@ -35,7 +49,9 @@ Quando o TinyASR já está instalado e selecionado para transcrição local, o d
 
 O aplicativo mantém um modelo em memória para as próximas transcrições da sessão. Cada gravação recebe decodificadores próprios. Antes de reutilizar o modelo, o aplicativo verifica caminho, identidade, tamanho e datas de modificação e alteração de cada arquivo. Mudanças invalidam a cópia residente. Trocar entre idioma automático e fixo também provoca novo carregamento. O cache não é gravado em disco e chamadas distintas da CLI não o compartilham. Uma sessão com o modelo carregado mantém memória reservada após o processamento.
 
-O [workflow do plugin](../.github/workflows/tinyasr.yml) compila o código Rust da revisão fixada de TinyASR para Windows x64 e macOS universal e verifica os símbolos da API 10. O desktop C++ não precisa do compilador Rust. Para publicar uma nova compilação, use outra revisão e outra tag e atualize os tamanhos e hashes em [tiny_plugin.hpp](../native/tiny_plugin.hpp). Os binários de uma revisão publicada precisam permanecer intactos.
+O macOS requer Apple Silicon. A revisão de desenvolvimento baixa [libtinyasr-arm64.dylib](https://github.com/parallaxiserror/ScribaDev/releases/download/tinyasr-api10-r1/libtinyasr-arm64.dylib) e a instala como `libtinyasr.dylib` em `plugins/tinyasr/api10-r1-arm64`. Para importar sem conexão, coloque a biblioteca ARM64 com o nome `libtinyasr.dylib` ao lado dos cinco arquivos comuns. A pasta separada preserva o plugin de versões anteriores. O tamanho esperado é 1.133.120 bytes e o SHA-256 é `43d9fd678fb5a7bd6f2f51fad1ed9563bf6ab229fd80dba31694852579c71a4c`.
+
+O [workflow do plugin](../.github/workflows/tinyasr.yml) compila o código Rust da revisão fixada de TinyASR para Windows x64 e macOS ARM64 e verifica os símbolos da API 10. O desktop C++ não precisa do compilador Rust. Para publicar uma nova compilação, use outra revisão e outra tag e atualize os tamanhos e hashes em [tiny_plugin.hpp](../native/tiny_plugin.hpp). Os binários de uma revisão publicada precisam permanecer intactos.
 
 ## Compilação
 

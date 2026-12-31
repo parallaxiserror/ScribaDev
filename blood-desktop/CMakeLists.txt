@@ -45,11 +45,28 @@ if(SCRIBA_ENGINE)
         set(codecs ON)
     endif()
     if(SCRIBA_CUDA)
-        message(FATAL_ERROR "Build the accelerator with cmake -S blood-desktop/cuda instead. Desktop packages are universal.")
-    endif()
-    if(WIN32)
-        # KV padding for the loadable GPU backend, without requiring CUDA at build time.
-        target_compile_definitions(whisper PRIVATE GGML_USE_CUDA)
+        set(SCRIBA_CUDA_DIR "" CACHE PATH "Trusted prebuilt CUDA 13.5 directory for the same pinned Whisper ABI")
+        set(cuda_dir "${CMAKE_CURRENT_BINARY_DIR}/cuda")
+        set(cuda_files ggml-cuda.dll cudart64_13.dll cublasLt64_13.dll cublas64_13.dll)
+        set(cuda_sources ${cuda_files})
+        list(TRANSFORM cuda_files PREPEND "${cuda_dir}/")
+        if(SCRIBA_CUDA_DIR)
+            list(TRANSFORM cuda_sources PREPEND "${SCRIBA_CUDA_DIR}/")
+            add_custom_command(OUTPUT ${cuda_files}
+                COMMAND "${CMAKE_COMMAND}" -E make_directory "${cuda_dir}"
+                COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${cuda_sources} "${cuda_dir}"
+                DEPENDS ${cuda_sources} VERBATIM)
+            add_custom_target(scriba-cuda-runtime DEPENDS ${cuda_files})
+            target_compile_definitions(whisper PRIVATE GGML_USE_CUDA)
+        else()
+            set(CMAKE_CUDA_ARCHITECTURES "75-virtual;80-virtual;86-real;89" CACHE STRING "GPU targets")
+            scriba_add_cuda()
+            set(cuda_dir "$<TARGET_FILE_DIR:ggml-cuda>")
+            list(TRANSFORM cuda_sources PREPEND "${cuda_dir}/")
+            set(cuda_files ${cuda_sources})
+        endif()
+        add_dependencies(scriba_whisper scriba-cuda-runtime)
+        target_compile_definitions(scriba_whisper PRIVATE SCRIBA_CUDA)
     endif()
     add_custom_command(TARGET scriba_whisper POST_BUILD
         COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:scriba_whisper>/models"
@@ -114,6 +131,23 @@ foreach(src IN LISTS common desktop ITEMS "${cli}/${platform}/profile.blood" "${
     configure_file("${src}" "${package}/${name}" @ONLY)
     list(APPEND inputs "${package}/${name}")
 endforeach()
+# Blood scans the entire package. Remove only the two obsolete generated r7 copies.
+file(REMOVE "${package}/cuda_install.blood" "${package}/cuda_trust.blood")
+set(embedded "${package}/cuda_embedded.blood")
+if(platform STREQUAL "windows")
+    if(SCRIBA_ENGINE AND SCRIBA_CUDA)
+        add_custom_target(cuda-integrity
+            COMMAND "${CMAKE_COMMAND}" "-Ddir=${cuda_dir}" "-Doutput=${embedded}"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/cuda/integrity.cmake"
+            DEPENDS scriba-cuda-runtime
+            BYPRODUCTS "${embedded}" VERBATIM)
+    else()
+        configure_file(windows/cpu.blood.in "${embedded}" COPYONLY)
+    endif()
+    list(APPEND inputs "${embedded}")
+else()
+    file(REMOVE "${embedded}")
+endif()
 if(NOT SCRIBA_BLOOD_OFFLINE)
     execute_process(COMMAND "${BLOOD_EXECUTABLE}" pkg fetch WORKING_DIRECTORY "${package}" COMMAND_ERROR_IS_FATAL ANY)
 endif()
@@ -131,6 +165,9 @@ add_custom_command(OUTPUT "${bin}"
             --offline --release --opt z -o "${bin}"
     WORKING_DIRECTORY "${package}" DEPENDS ${inputs} "${BLOOD_EXECUTABLE}" VERBATIM)
 add_custom_target(blood-desktop ALL DEPENDS "${bin}")
+if(TARGET cuda-integrity)
+    add_dependencies(blood-desktop cuda-integrity)
+endif()
 if(SCRIBA_ENGINE)
     add_dependencies(blood-desktop scriba_whisper)
 endif()

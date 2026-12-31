@@ -18,11 +18,11 @@
 // decoding policy, speaker attribution and presentation stay in Blood.
 API int scriba_whisper_v1(const char *cuda_path) noexcept {
     try {
-#if defined(_WIN32)
+#if defined(SCRIBA_CUDA)
         static std::once_flag initialized;
         if (cuda_path && *cuda_path)
             std::call_once(initialized, [=] {
-                // The Blood loader already holds the verified image. Only take
+                // The Blood loader already holds the app-local image. Only take
                 // another reference to that same module. Avoid ANSI path loss.
                 const auto path = std::filesystem::u8path(cuda_path);
                 const auto loaded = GetModuleHandleW(path.c_str());

@@ -623,19 +623,18 @@ fn handle(mut d: Desk, move e: Event) needs { Screen, Voices, Power, Tiny, Libra
                 d.fault_status = "Diagnóstico salvo em $path"
                 return
             }
-            if op == "cuda-toggle" && d.panel == .Setup && d.setup.gpu.supported {
+            if op == "cuda-toggle" && d.panel == .Setup && d.setup.gpu.installed && d.setup.gpu.supported {
                 d.setup.allow_cuda = !d.setup.allow_cuda
                 d.setup.device = if d.setup.allow_cuda { "auto" } else { "cpu" }
                 d.setup.model = if d.setup.allow_cuda { d.setup.gpu_model.clone() } else { d.setup.cpu_model.clone() }
                 d.inputs[10] = d.setup.model.clone()
                 return
             }
-            if op == "cuda-install" || op == "cuda-check" || op == "cuda-remove" {
-                if !d.busy && d.panel == .Settings {
-                    let action = if op == "cuda-install" { "--install" } else if op == "cuda-remove" { "--remove" } else { "--check" }
-                    d.todo = ["components","--cuda",action]
+            if op == "cuda-check" {
+                if !d.busy && d.panel == .Settings && d.setup.gpu.installed {
+                    d.todo = ["components","--cuda","--verify"]
                     d.setup.cuda_pending = true
-                    d.message = "Preparando componente CUDA…"
+                    d.message = "Verificando bibliotecas CUDA…"
                 }
                 return
             }

@@ -131,10 +131,7 @@ pub fn main() -> u8 {
                 if !args.contains("--model") { return 0 }
             }
             let out = if args.contains("--cuda") { cuda_args(args) }
-            else if args.len() == 4 && args[1] == "--model" && args[2] != "tinyasr" && args[3] == "--with-cuda" {
-                let model = components(["components","--model",args[2].clone()])
-                if model.code != 0 { model } else { cuda_args(["components","--cuda","--install"]) }
-            } else { components(args) }
+            else { components(args) }
             if out.code == 0 { std.os.print(out.text) catch { _ => return 1 } }
             else { std.os.write_stderr(out.text) }
             return out.code.to_u8()

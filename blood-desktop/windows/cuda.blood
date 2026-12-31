@@ -1,12 +1,5 @@
 namespace scriba_cli
 
-fn cuda_tag() -> str { "blood-cuda-ggml182-r1" }
-fn cuda_home() -> str needs { std.sys.Env } {
-    std.path.join_in(.Windows,profile(),"plugins/cuda")
-}
-fn cuda_folder() -> str needs { std.sys.Env } {
-    std.path.join_in(.Windows,cuda_home(),cuda_tag())
-}
 fn cuda_wide(text: str) -> Vec<u16> {
     let wide = Vec.new<u16>()
     std.utf16.utf8_to_utf16_into(text,mut wide)
@@ -15,11 +8,14 @@ fn cuda_wide(text: str) -> Vec<u16> {
 }
 
 fn accelerator() -> Accelerator needs { Platform, Library, std.sys.Fs, std.sys.Env } {
-    let a = Accelerator { installed: valid_dir(cuda_folder()) }
-    // Driver API comes from Windows System32 and works without a CUDA toolkit.
     let lib = Platform.load(cuda_wide("nvcuda.dll"),0,0x800)
+    defer { if lib != 0 { let _ = Library.unload(lib) } }
+    query_adapter(lib)
+}
+
+fn query_adapter(lib: u64) -> Accelerator needs { Platform, Library } {
+    let a = Accelerator { installed: !cuda_assets().is_empty() }
     if lib == 0 { return a }
-    defer { let _ = Library.unload(lib) }
     let init = Platform.symbol(lib,c"cuInit")
     let get = Platform.symbol(lib,c"cuDeviceGet")
     let version = Platform.symbol(lib,c"cuDriverGetVersion")
@@ -45,35 +41,6 @@ fn accelerator() -> Accelerator needs { Platform, Library, std.sys.Fs, std.sys.E
     a
 }
 
-fn cuda_files() -> Vec<str> {
-    ["ggml-cuda.dll","cudart64_13.dll","cublasLt64_13.dll","cublas64_13.dll"]
-}
-
-fn cuda_manifest(dir: str) -> Vec<Asset> needs { std.sys.Fs } fails { DbError } {
-    let path = std.path.join(dir,"manifest.json")
-    let st = std.sys.Fs.lstat(path) catch { _ => fail .Query }
-    if st.len == 0 || st.len > 4096 { fail .Query }
-    let bytes = local_asset(path,st.len)?
-    let sig = local_asset(std.path.join(dir,"manifest.sig"),64)?
-    if std.crypto.ed25519_verify(cuda_root(),bytes,sig) != .Valid { fail .Query }
-    let meta = std.json.Cursor.new(bytes)
-    if (meta.str_or("release","") catch { _ => "" }) != cuda_tag() ||
-        (meta.str_or("abi","") catch { _ => "" }) != "whisper-1.8.2" ||
-        (meta.str_or("cuda","") catch { _ => "" }) != "13.5.1" ||
-        (meta.str_or("platform","") catch { _ => "" }) != "windows-x64" { fail .Query }
-    let files = meta.field("files") catch { _ => fail .Query }
-    let result = Vec.new<Asset>()
-    for name in cuda_files() {
-        let .Some(item) = files.next_elem() catch { _ => fail .Query } else { fail .Query }
-        let size = item.i64_or("bytes",0) catch { _ => 0 }
-        let digest = item.str_or("sha256","") catch { _ => "" }
-        if (item.str_or("name","") catch { _ => "" }) != name || size <= 0 || size > 600000000 || digest.len() != 64 { fail .Query }
-        result.push(Asset { name: name.clone(), size: size.to_u64(), digest })
-    }
-    if (files.next_elem() catch { _ => fail .Query }).is_some() { fail .Query }
-    result
-}
-
 // Stream a pinned Windows file through CNG, keeping the memory bound
 // independent of the size of cuBLAS. The caller retains the read lock.
 fn hash_cuda_file(fd: u64, size: u64, digest: str) -> bool needs { Library } {
@@ -96,12 +63,12 @@ fn hash_cuda_file(fd: u64, size: u64, digest: str) -> bool needs { Library } {
     Library.hash_end(hash,mut out,32,0) == 0 && std.enc.hex_str(out) == digest
 }
 
-fn cuda_pin(path: str, size: u64, digest: str) -> u64 needs { Library, std.sys.Fs } fails { DbError } {
+fn cuda_pin(path: str, size: u64, digest: str, verify: bool) -> u64 needs { Library, std.sys.Fs } fails { DbError } {
     let fd = Library.pin(cuda_wide(path),0x80000000,1,0,3,0x08200000,0)
     if fd == 0 || fd == std.u64.MAX { fail .Query }
     errdefer { let _ = Library.unpin(fd) }
     let st = std.sys.Fs.lstat(path) catch { _ => fail .Query }
-    if st.kind != .File || st.len != size || !hash_cuda_file(fd,size,digest) { fail .Query }
+    if st.kind != .File || st.len != size || (verify && !hash_cuda_file(fd,size,digest)) { fail .Query }
     fd
 }
 
@@ -110,26 +77,29 @@ fn safe_cuda_dir(dir: str) -> bool needs { std.sys.Fs } {
     let root = std.sys.Fs.lstat(dir) catch { _ => return false }
     if root.kind != .Dir { return false }
     let files = std.sys.Fs.list(dir) catch { _ => return false }
-    let names = cuda_files()
+    let expected = cuda_assets()
+    if expected.len() != 4 || files.len() != expected.len() { return false }
     for file in files {
-        if file.kind != .File || (file.name != "manifest.json" && file.name != "manifest.sig" && !names.contains(file.name)) { return false }
+        let known = false
+        for item in expected { if file.name == item.name { known = true } }
+        if file.kind != .File || !known { return false }
     }
     true
 }
 
-fn check_cuda_dir(dir: str, device: u64) -> i32 needs { Library, Platform, Decoder, std.sys.Fs } fails { DbError } {
+fn check_cuda_dir(dir: str, device: u64, verify: bool) -> i32 needs { Library, Platform, Decoder, std.sys.Fs } fails { DbError } {
     if !safe_cuda_dir(dir) { fail .Query }
     let directory = Library.pin(cuda_wide(dir),0x80000000,3,0,3,0x02200000,0)
     if directory == 0 || directory == std.u64.MAX { fail .Query }
     defer { let _ = Library.unpin(directory) }
     let handles = Vec.new<u64>()
     defer { for i in 0..handles.len() { let _ = Library.unpin(handles[i]) } }
-    let files = cuda_manifest(dir)?
+    let files = cuda_assets()
     for file in files {
-        handles.push(cuda_pin(std.path.join(dir,file.name),file.size,file.digest)?)
+        handles.push(cuda_pin(std.path.join(dir,file.name),file.size,file.digest,verify)?)
     }
     if device == 0 { return 0 }
-    // Resolve exact, verified dependencies first. Do not search PATH or the current directory.
+    // Load pinned app-local dependencies first. Do not search PATH or the current directory.
     let libs = Vec.new<u64>()
     defer { for n in 0..libs.len() { let _ = Library.unload(libs[libs.len()-n-1]) } }
     for i in [1u64,2,3,0] {
@@ -142,8 +112,19 @@ fn check_cuda_dir(dir: str, device: u64) -> i32 needs { Library, Platform, Decod
     gpu
 }
 
+fn verify_cuda() -> bool needs { Platform, Decoder, Library, std.sys.Fs } {
+    let folder = std.path.join_in(.Windows,app_dir(),"cuda")
+    (try check_cuda_dir(folder,0,true)).is_ok()
+}
+
 fn probe_acceleration(dir: str, device: u64) -> i32 needs { Platform, Decoder, Library, std.sys.Env, std.sys.Fs } {
-    let folder = cuda_folder()
-    if !valid_dir(folder) || !accelerator().supported { return 0 }
-    check_cuda_dir(folder,device) catch { _ => 0 }
+    if cuda_assets().is_empty() { return 0 }
+    // Keep the driver alive until ggml owns its reference, so cuInit runs once.
+    let driver = Platform.load(cuda_wide("nvcuda.dll"),0,0x800)
+    if driver == 0 { return 0 }
+    defer { let _ = Library.unload(driver) }
+    if !query_adapter(driver).supported { return 0 }
+    let folder = std.path.join_in(.Windows,dir,"cuda")
+    let strict = (std.sys.Env.var_non_empty("SCRIBA_VERIFY_CUDA") ?? "") == "1"
+    check_cuda_dir(folder,device,strict) catch { _ => 0 }
 }

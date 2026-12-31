@@ -1,0 +1,12 @@
+# Compile the trusted file metadata into the executable, never into a mutable sidecar.
+set(source "namespace scriba_cli\n\nfn cuda_assets() -> Vec<Asset> {\n    let files = Vec.new<Asset>()\n")
+foreach(name IN ITEMS ggml-cuda.dll cudart64_13.dll cublasLt64_13.dll cublas64_13.dll)
+    file(SIZE "${dir}/${name}" size)
+    file(SHA256 "${dir}/${name}" sha)
+    if(size LESS 1)
+        message(FATAL_ERROR "Empty CUDA binary: ${name}")
+    endif()
+    string(APPEND source "    files.push(Asset { name: \"${name}\", size: ${size}, digest: \"${sha}\" })\n")
+endforeach()
+string(APPEND source "    files\n}\n")
+file(CONFIGURE OUTPUT "${output}" CONTENT "${source}" @ONLY)

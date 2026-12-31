@@ -23,7 +23,7 @@ fn probe_setup(mut d: Desk) needs { Platform, Decoder, Library, Capacity, std.sy
     } }
     defer { let _ = Library.unload(engine.lib) }
     let memory = (ram_gb()*10.0).round()/10.0
-    let cuda = d.setup.gpu.supported
+    let cuda = d.setup.gpu.installed && d.setup.gpu.supported
     let metal = engine.available == "metal"
     let vram = d.setup.gpu.memory
     let choice = scriba.recommend(engine.cores,memory,cuda,vram,metal,cuda,metal)
@@ -127,8 +127,8 @@ fn wizard(d: Desk, mut v: ui.View<Event>, t: Ink) {
             v.text("machine","Sua máquina · ${d.setup.detail}",t.h)
             if flavor() == .Windows {
                 v.text_box("hardware",gpu_label(d.setup.gpu),.Fill,.Hug,t.normal)
-                if d.setup.gpu.supported {
-                    let label = if d.setup.gpu.installed { "Usar CUDA" } else { "Baixar CUDA e usar a GPU (368 MiB + plugin GGML)" }
+                if d.setup.gpu.installed && d.setup.gpu.supported {
+                    let label = "Usar aceleração CUDA"
                     v.button_styled("cuda",if d.setup.allow_cuda { "✓  $label" } else { "○  $label" },if d.setup.allow_cuda { t.primary } else { t.btn },.Run("cuda-toggle"))
                     v.text("cuda-tip","Aceleração para Whisper. TinyASR usa a CPU.",t.muted)
                 } else { v.text_box("reason",cuda_notice(d.setup.gpu),.Fill,.Hug,t.muted) }
@@ -158,7 +158,6 @@ fn wizard(d: Desk, mut v: ui.View<Event>, t: Ink) {
             v.text("process","3   Processamento local",t.h)
             v.text_box("cpu","O motor sherpa-onnx usa a CPU. A separação pode aumentar o tempo de processamento da nota.",.Fill,.Hug,t.normal)
         } else if step == 4 {
-            if d.setup.cuda_pending { v.text("gpu-work","Preparando a aceleração CUDA para o Whisper…",t.h) }
             v.text("progress","Baixando e verificando ${d.inputs[10]}…",t.normal)
         } else {
             v.text_box("finish","Modelo verificado. Você pode iniciar uma gravação na tela principal e ajustar a detecção nas configurações.",.Fill,.Hug,t.normal)
@@ -184,9 +183,15 @@ fn install_selection(mut d: Desk, voices: bool) {
         if field.table == "diarization" && field.key == "enabled" { d.inputs[i+16] = if voices { "true" } else { "false" } }
     }
     d.todo = ["components","--model",d.inputs[10].clone()]
-    if d.setup.allow_cuda && d.setup.gpu.supported && d.inputs[10] != "tinyasr" {
-        d.setup.cuda_pending = true
-        d.todo.push("--with-cuda")
-    }
     d.setup.stage = 4
+}
+
+test "wizard never installs a CUDA plugin in the bundled edition" {
+    let d = fresh()
+    d.setup.gpu = Accelerator { installed: true, supported: true }
+    d.setup.allow_cuda = true
+    d.inputs[10] = "large-v3-turbo"
+    install_selection(mut d,false)
+    assert d.todo.len() == 3 && d.todo[0] == "components"
+    assert d.todo[1] == "--model" && d.todo[2] == "large-v3-turbo"
 }

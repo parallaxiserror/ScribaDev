@@ -11,9 +11,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-15]
+        include:
+          - { os: windows-latest, edition: CPU }
+          - { os: windows-latest, edition: CUDA }
+          - { os: macos-15, edition: Metal }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@v7
         with:
@@ -28,8 +31,27 @@ jobs:
       - run: blood --version
       - run: cmake -DSCRIBA_SPEECH_TESTS=ON -P tools/speech_model.cmake
       - run: cmake -P tools/speech_archives.cmake
+      - if: matrix.edition == 'CUDA'
+        uses: actions/cache@v4
+        id: cuda
+        with:
+          path: build/accelerator/cuda/*.dll
+          key: windows-ggml-embedded-${{ hashFiles('tools/cuda-sdk.ps1', 'blood-desktop/cuda/CMakeLists.txt', 'native/whisper_engine.cmake', 'native/whisper_vad.cmake') }}
+      - if: matrix.edition == 'CUDA' && steps.cuda.outputs.cache-hit != 'true'
+        name: Build embedded Windows CUDA libraries
+        shell: pwsh
+        run: |
+          ./tools/cuda-sdk.ps1
+          $env:CUDA_PATH=(Resolve-Path build/cuda135).Path
+          $env:PATH="$env:CUDA_PATH/bin;$env:CUDA_PATH/bin/x64;$env:PATH"
+          cmake -S blood-desktop/cuda -B build/accelerator -G Ninja -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release "-DCUDAToolkit_ROOT=$env:CUDA_PATH" "-DCMAKE_CUDA_COMPILER=$env:CUDA_PATH/bin/nvcc.exe"
+          if ($LASTEXITCODE) { exit 1 }
+          cmake --build build/accelerator --target component --parallel 3
       - if: runner.os == 'Windows'
-        run: cmake -S blood-desktop -B build/desk -G Ninja -DCMAKE_BUILD_TYPE=Release -DSCRIBA_DIARIZATION=ON -DSCRIBA_DIARIZATION_TEST=ON -DSCRIBA_WHISPER_TEST_DIR=build/speech
+        shell: pwsh
+        run: |
+          $options = if ('${{ matrix.edition }}' -eq 'CUDA') { @('-DSCRIBA_CUDA=ON', "-DSCRIBA_CUDA_DIR=$PWD/build/accelerator/cuda") } else { @('-DSCRIBA_CUDA=OFF') }
+          cmake -S blood-desktop -B build/desk -G Ninja -DCMAKE_BUILD_TYPE=Release -DSCRIBA_DIARIZATION=ON -DSCRIBA_DIARIZATION_TEST=ON -DSCRIBA_WHISPER_TEST_DIR=build/speech @options
       - if: runner.os == 'macOS'
         run: cmake -S blood-desktop -B build/desk -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=14.2 -DSCRIBA_METAL=ON -DSCRIBA_DIARIZATION=ON -DSCRIBA_DIARIZATION_TEST=ON -DSCRIBA_WHISPER_TEST_DIR=build/speech
       - run: cmake --build build/desk --config Release --parallel 4
@@ -41,13 +63,13 @@ jobs:
       - if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          ./tools/test-blood-cuda.ps1 -Exe build/desk/scribadev.exe
+          ./tools/test-blood-cuda.ps1 -Exe build/desk/scribadev.exe -Edition ${{ matrix.edition }}
           ./tools/package-blood.ps1
       - if: runner.os == 'macOS'
         run: bash tools/package-blood.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: ScribaDev-Blood-${{ matrix.os }}
+          name: ScribaDev-Blood-${{ matrix.os }}-${{ matrix.edition }}
           path: dist/*.zip
           if-no-files-found: error
       - if: runner.os == 'macOS'

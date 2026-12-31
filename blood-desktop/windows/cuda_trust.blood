@@ -1,4 +1,0 @@
-namespace scriba_cli
-
-// Generated from the verified CUDA component. Never distribute a signing key.
-fn cuda_root() -> [u8; 32] { [84,41,197,212,36,244,57,47,111,239,183,245,149,218,207,18,55,6,48,136,234,248,199,250,55,237,197,153,143,115,48,143] }

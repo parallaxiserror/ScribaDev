@@ -1,13 +1,21 @@
 #requires -Version 7
 [CmdletBinding()]
-param([string]$Build="build/desk",[string]$Output="dist/ScribaDev-Blood-win-x64.zip")
+param([string]$Build="build/desk",[string]$Output)
 $ErrorActionPreference='Stop'
 if(!$IsWindows){throw 'Use um host Windows x64.'}
 $base=(Resolve-Path $Build).Path
+$cuda=[bool](Select-String -LiteralPath "$base/CMakeCache.txt" -Pattern '^SCRIBA_CUDA:[^=]+=ON$' -Quiet)
+$edition=if($cuda){'CUDA'}else{'CPU'}
+if(!$Output){$Output="dist/ScribaDev-Blood-Windows-x64-$edition.zip"}
+$expected=@("ggml-cuda.dll","cudart64_13.dll","cublasLt64_13.dll","cublas64_13.dll")
 $dir=New-Item -Type Directory -Path "$base/stage-$([guid]::NewGuid())"
 cmake --install $base --config Release --component desktop --prefix $dir.FullName
 if($LASTEXITCODE){throw "Falha ao instalar em $dir"}
+if($cuda){
+    foreach($name in $expected){if(!(Test-Path -LiteralPath "$dir/cuda/$name" -PathType Leaf)){throw "Ausente $name"}}
+} elseif(Test-Path -LiteralPath "$dir/cuda"){throw 'A edição CPU contém um diretório CUDA'}
 foreach($file in Get-ChildItem $dir -Recurse -File){
+    if($cuda -and $file.DirectoryName -eq (Join-Path $dir 'cuda') -and $file.Name -in $expected){continue}
     if($file.Name -match '^(Qt[56]|qwindows|scriba_desktop|tinyasr|cublas|cudart|ggml-(?!silero))'){throw "Arquivo não permitido $file"}
     if($file.Extension -in '.dll','.exe'){
         $deps=dumpbin /nologo /dependents $file.FullName
@@ -17,6 +25,10 @@ foreach($file in Get-ChildItem $dir -Recurse -File){
 Add-Type 'using System.Runtime.InteropServices; public static class BloodPackageMode { [DllImport("kernel32.dll")] public static extern uint SetErrorMode(uint mode); }' -ErrorAction SilentlyContinue
 $old=[BloodPackageMode]::SetErrorMode(0x8003)
 try {
+    if($cuda){
+        & "$dir/scribadev.exe" components --cuda --verify
+        if($LASTEXITCODE){throw 'Falha de integridade da edição CUDA'}
+    }
     foreach($exe in 'scribadev.exe','ScribaDevApp.exe'){
         $info=[Diagnostics.ProcessStartInfo]::new("$dir/$exe")
         $info.UseShellExecute=$false

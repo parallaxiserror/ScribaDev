@@ -1,5 +1,4 @@
 namespace scriba_cli
 
 fn accelerator() -> Accelerator { Accelerator {} }
-fn install_accelerator(source: str) fails { DbError } { fail .Query }
-fn remove_accelerator() fails { DbError } { fail .Query }
+fn verify_cuda() -> bool { false }

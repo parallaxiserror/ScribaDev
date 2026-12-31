@@ -5,7 +5,8 @@ struct Draft {
     replacement: str = ""
     match_line: u64 = 0
     found: bool = false
-    saved_edit: Vec<str> = []
+    undo: DraftStack = DraftStack {}
+    redo: DraftStack = DraftStack {}
     preview: bool = false
     path: str = ""
     initial: str = ""
@@ -52,40 +53,220 @@ fn save_draft(doc: Draft) needs { std.sys.Fs, std.sys.Env } fails { DbError } {
     store_text(doc.path,text)?
 }
 
-fn edit_line(mut doc: Draft, pos: u64, insert: bool) {
-    if pos >= doc.lines.len() { return }
-    let lines: Vec<str> = []
-    for i in 0..doc.lines.len() {
-        if i != pos || insert { lines.push(doc.lines[i].clone()) }
-        if insert && i == pos { lines.push("") }
-    }
-    if lines.is_empty() { lines.push("") }
-    doc.lines = move lines
-    doc.page = std.num.min(doc.page,(doc.lines.len()-1)/50)
-    doc.discard = false
+// A history entry stores only touched lines. Applying it swaps the stored and
+// current values, so the same entry can move between the undo and redo stacks.
+enum PatchKind { Write, Insert, Remove }
+
+struct DraftPatch {
+    line: u64
+    value: str = ""
+    kind: PatchKind = .Write
 }
 
-fn draft_search(mut doc: Draft, replace_all: bool) -> u64 {
+struct DraftStep {
+    changes: Vec<DraftPatch> = []
+    bytes: u64 = 0
+}
+
+struct DraftStack {
+    items: std.VecDeque<DraftStep> = std.VecDeque.new<DraftStep>()
+    bytes: u64 = 0
+}
+
+fn remember_step(mut stack: DraftStack, move step: DraftStep) {
+    let limit: u64 = 4194304
+    while stack.items.len() >= 100 || stack.bytes+step.bytes > limit {
+        let .Some(old) = stack.items.pop_front() else { return }
+        stack.bytes -= old.bytes
+    }
+    stack.bytes += step.bytes
+    stack.items.push_back(move step)
+}
+
+fn take_step(mut stack: DraftStack) -> Option<DraftStep> {
+    let .Some(step) = stack.items.pop_back() else { return .None }
+    stack.bytes -= step.bytes
+    .Some(move step)
+}
+
+fn apply_step(mut doc: Draft, move step: DraftStep, undo: bool) {
+    if step.changes.is_empty() { return }
+    step.bytes = 0
+    for change in mut step.changes {
+        let i = change.line
+        match change.kind {
+            .Write => {
+                let next = std.mem.replace(mut change.value,"")
+                change.value = std.mem.replace(mut doc.lines[i],move next)
+            }
+            .Remove => {
+                change.value = doc.lines.remove(i) catch { _ => return }
+                change.kind = .Insert
+            }
+            .Insert => {
+                doc.lines.push("")
+                let j = doc.lines.len()-1
+                while j > i {
+                    let previous = std.mem.replace(mut doc.lines[j-1],"")
+                    doc.lines[j] = move previous
+                    j -= 1
+                }
+                doc.lines[i] = std.mem.replace(mut change.value,"")
+                change.kind = .Remove
+            }
+        }
+        step.bytes += 48 + change.value.len()
+    }
+    doc.page = std.num.min(step.changes[0].line,doc.lines.len()-1)/50
+    doc.discard = false
+    doc.found = false
+    if undo { remember_step(mut doc.redo,move step) }
+    else { remember_step(mut doc.undo,move step) }
+}
+
+fn history_step(mut doc: Draft, redo: bool) {
+    let next = if redo { take_step(mut doc.redo) } else { take_step(mut doc.undo) }
+    if next is .Some(step) { apply_step(mut doc,move step,!redo) }
+}
+
+fn new_step(mut doc: Draft, move step: DraftStep) {
+    if step.changes.is_empty() { return }
+    doc.redo = DraftStack {}
+    apply_step(mut doc,move step,false)
+}
+
+fn edit_text(mut doc: Draft, i: u64, move text: str) {
+    if i >= doc.lines.len() || text == doc.lines[i] { return }
+    new_step(mut doc,DraftStep { changes: [DraftPatch { line: i, value: move text }] })
+}
+
+fn edit_line(mut doc: Draft, pos: u64, insert: bool) {
+    if pos >= doc.lines.len() { return }
+    if !insert && doc.lines.len() == 1 { edit_text(mut doc,0,"")
+        return
+    }
+    let patch = if insert { DraftPatch { line: pos+1, kind: .Insert } } else { DraftPatch { line: pos, kind: .Remove } }
+    new_step(mut doc,DraftStep { changes: [move patch] })
+}
+
+fn draft_search(mut doc: Draft, replace_all: bool, previous: bool) -> u64 {
     let needle = doc.query.clone()
     if needle.is_empty() || doc.lines.is_empty() { return 0 }
-    let start = if doc.found { doc.match_line+1 } else { 0 }
+    let size = doc.lines.len()
+    let start = if previous {
+        if doc.found { doc.match_line+size-1 } else { size-1 }
+    } else if doc.found { doc.match_line+1 } else { 0 }
+    let batch = DraftStep {}
     let count: u64 = 0
     doc.found = false
     for step in 0..doc.lines.len() {
-        let i = (step+start)%doc.lines.len()
+        let i = if previous { (size+start-step)%size } else { (step+start)%size }
         if !doc.lines[i].contains(needle) { continue }
         if !doc.found {
             doc.match_line = i
             doc.page = i/50
             doc.found = true
-            if replace_all { doc.saved_edit = doc.lines.clone() }
         }
         count += 1
         if !replace_all { break }
-        doc.lines[i] = doc.lines[i].replace(needle,doc.replacement)
-        doc.discard = false
+        let next = doc.lines[i].replace(needle,doc.replacement)
+        if next != doc.lines[i] { batch.changes.push(DraftPatch { line: i, value: move next }) }
     }
+    new_step(mut doc,move batch)
     count
+}
+
+@derive(Copy, Eq)
+enum NoteStyle { Plain, Heading, Section, Strong, Quote, Rule, Code, Fence }
+
+struct NoteBlock {
+    text: str = ""
+    style: NoteStyle = .Plain
+}
+
+// Leave unmatched markers and inline code literal. Delimiters are ASCII, so
+// byte offsets around those delimiters are also UTF-8 boundaries.
+fn note_inline(line: str) -> str from {} {
+    if !line.contains("**") && !line.contains("`") { return line.clone() }
+    let result = ""
+    let start: u64 = 0
+    let at: u64 = 0
+    while at < line.len() {
+        let code = line.byte(at) == 96
+        if !code && !(line.byte(at) == 42 && at+1 < line.len() && line.byte(at+1) == 42) {
+            at += 1
+            continue
+        }
+        let marker = if code { "`" } else { "**" }
+        let body = at+marker.len()
+        let .Some(end) = std.text.find_sub_in(line,body,line.len(),marker) else { break }
+        if end == body { at = end+marker.len()
+            continue
+        }
+        result.push(line[start..at])
+        result.push(line[body..end])
+        start = end+marker.len()
+        at = start
+    }
+    result.push(line[start..line.len()])
+    result
+}
+
+fn note_prefix(prefix: str, line: str) -> str from {} {
+    let out = prefix.clone()
+    out.push(note_inline(line))
+    out
+}
+
+fn note_fence(mut fence: str, line: str) -> bool {
+    if !fence.is_empty() {
+        if line != fence { return false }
+        fence = ""
+        return true
+    }
+    if !line.starts_with("```") && !line.starts_with("~~~") { return false }
+    let n: u64 = 3
+    while n < line.len() && line.byte(n) == line.byte(0) { n += 1 }
+    fence = line[0..n].clone()
+    true
+}
+
+fn note_block(mut fence: str, raw: str) -> NoteBlock from {} {
+    let line = raw.trim()
+    if note_fence(mut fence,line) { return NoteBlock { style: .Fence } }
+    if !fence.is_empty() { return NoteBlock { text: raw.clone(), style: .Code } }
+    if line == "---" || line == "***" || line == "___" {
+        return NoteBlock { text: "────────────────────", style: .Rule }
+    }
+    let n: u64 = 0
+    while n < line.len() && line.byte(n) == 35 { n += 1 }
+    if n > 0 && n <= 6 && n < line.len() && line.byte(n) == 32 {
+        let kind: NoteStyle = if n == 1 { .Heading } else if n == 2 { .Section } else { .Strong }
+        return NoteBlock { text: note_inline(line[n+1..line.len()].trim()), style: kind }
+    }
+    if line.starts_with("> ") { return NoteBlock { text: note_prefix("│ ",line[2..line.len()]), style: .Quote } }
+    if line.starts_with("- ") || line.starts_with("* ") || line.starts_with("+ ") {
+        let item = line[2..line.len()]
+        if item.starts_with("[ ] ") { return NoteBlock { text: note_prefix("☐ ",item[4..item.len()]) } }
+        if item.starts_with("[x] ") || item.starts_with("[X] ") { return NoteBlock { text: note_prefix("☑ ",item[4..item.len()]) } }
+        return NoteBlock { text: note_prefix("• ",item) }
+    }
+    let bold = line.len() > 4 && line.starts_with("**") && line.ends_with("**")
+    NoteBlock { text: note_inline(line), style: if bold { .Strong } else { .Plain } }
+}
+
+fn note_render(mut v: ui.View<Event>, t: Ink, i: u64, block: NoteBlock) {
+    if block.style == .Fence { return }
+    let style = match block.style {
+        .Heading => t.title
+        .Section => t.deal
+        .Strong => t.h
+        .Quote => t.accent
+        .Rule => t.muted
+        .Code => t.console
+        _ => t.normal
+    }
+    v.text_box("line-$i",block.text,.Fill,.Hug,style)
 }
 
 fn editor_view(doc: Draft, mut v: ui.View<Event>, t: Ink) {
@@ -99,22 +280,28 @@ fn editor_view(doc: Draft, mut v: ui.View<Event>, t: Ink) {
     }
     v.row("find",ui.Box { gap: 5.0 }) { mut v =>
         v.field("find","Localizar",doc.query,ui.FieldSpec { style: t.field }) { move s => Event.DraftQuery(false,move s) }
-        v.button_styled("next","Buscar",t.btn,.DraftAction("find"))
+        v.on_key(.Enter,ui.Mods {},.DraftAction("find"))
+        v.on_key(.Enter,ui.Mods { shift: true },.DraftAction("previous"))
+        v.button_styled("previous","‹",t.btn,.DraftAction("previous"))
+        v.button_styled("next","Buscar ›",t.btn,.DraftAction("find"))
         v.field("replacement","Substituir por",doc.replacement,ui.FieldSpec { style: t.field }) { move s => Event.DraftQuery(true,move s) }
         v.button_styled("replace","Trocar todas",t.btn,.DraftAction("replace"))
     }
     v.row("tools",ui.Box { gap: 6.0 }) { mut v =>
         v.button_styled("preview",if doc.preview { "Editar" } else { "Prévia" },t.btn,.DraftAction("preview"))
-        if !doc.saved_edit.is_empty() { v.button_styled("undo","Desfazer operação",t.btn,.DraftAction("undo")) }
+        if doc.undo.items.len() > 0 { v.button_styled("undo","Desfazer",t.btn,.DraftAction("undo")) }
+        if doc.redo.items.len() > 0 { v.button_styled("redo","Refazer",t.btn,.DraftAction("redo")) }
         if doc.found { v.text("match","Linha ${doc.match_line+1}",t.muted) }
     }
     v.scroll("document",ui.Box { gap: 4.0, h: .Fill }) { mut v =>
+        let fence = ""
+        if doc.preview {
+            for i in 0..(doc.page*50) { let _ = note_fence(mut fence,doc.lines[i].trim()) }
+        }
         for i in (doc.page*50)..std.num.min(doc.lines.len(),(doc.page+1)*50) {
             if doc.preview {
-                let line = doc.lines[i]
-                let header = line.starts_with("#")
-                let text = if header { line.replace("#","").trim() } else { line.replace("**","") }
-                v.text_box("preview-$i",text,.Fill,.Hug,if header { t.h } else { t.normal })
+                let block = note_block(mut fence,doc.lines[i])
+                note_render(mut v,t,i,block)
                 continue
             }
             v.row_ix(i,ui.Box { gap: 4.0, align: .Center }) { mut v =>
@@ -125,6 +312,16 @@ fn editor_view(doc: Draft, mut v: ui.View<Event>, t: Ink) {
             }
         }
     }
+    // Focused native fields claim text undo first. The document bindings handle
+    // structural changes, bulk replacements and history outside a focused field.
+    let cmd = ui.Mods { cmd: true }
+    v.key(.Char { ch: 'f' },cmd,.Focus(ui.key("root").child("find").child("find")))
+    v.key(.Char { ch: 's' },cmd,.DraftAction("save"))
+    v.key(.Char { ch: 'z' },cmd,.DraftAction("undo"))
+    v.key(.Char { ch: 'z' },ui.Mods { cmd: true, shift: true },.DraftAction("redo"))
+    v.key(.Char { ch: 'y' },cmd,.DraftAction("redo"))
+    v.key(.F { n: 3 },ui.Mods {},.DraftAction("find"))
+    v.key(.F { n: 3 },ui.Mods { shift: true },.DraftAction("previous"))
     v.key(.Escape,ui.Mods {},.DraftAction("cancel"))
 }
 
@@ -144,7 +341,66 @@ test "find wraps across pages, replace all preserves original for undo" {
     let doc = draft_from("","A\nB\nA",true,false)
     doc.query = "A"
     doc.replacement = "X"
-    assert draft_search(mut doc,false) == 1 && doc.match_line == 0
-    assert draft_search(mut doc,false) == 1 && doc.match_line == 2
-    assert draft_search(mut doc,true) == 2 && draft_text(doc) == "X\nB\nX" && doc.saved_edit[0] == "A"
+    assert draft_search(mut doc,false,false) == 1 && doc.match_line == 0
+    assert draft_search(mut doc,false,false) == 1 && doc.match_line == 2
+    assert draft_search(mut doc,false,true) == 1 && doc.match_line == 0
+    assert draft_search(mut doc,false,true) == 1 && doc.match_line == 2
+    assert draft_search(mut doc,true,false) == 2 && draft_text(doc) == "X\nB\nX"
+    history_step(mut doc,false)
+    assert draft_text(doc) == "A\nB\nA"
+    history_step(mut doc,true)
+    assert draft_text(doc) == "X\nB\nX"
+}
+
+test "document undo and redo retain Unicode, page, row insertion and a divergent edit" {
+    let doc = draft_from("","Linha\r\nAção",true,false)
+    edit_text(mut doc,1,"Decisão")
+    edit_line(mut doc,0,true)
+    edit_text(mut doc,1,"entre")
+    edit_line(mut doc,2,false)
+    assert draft_text(doc) == "Linha\r\nentre"
+    for _ in 0..4 { history_step(mut doc,false) }
+    assert draft_text(doc) == doc.initial
+    for _ in 0..4 { history_step(mut doc,true) }
+    assert draft_text(doc) == "Linha\r\nentre"
+    history_step(mut doc,false)
+    edit_text(mut doc,1,"outro")
+    history_step(mut doc,true)
+    assert draft_text(doc) == "Linha\r\noutro\r\nDecisão" && doc.redo.items.len() == 0
+    while doc.lines.len() < 50 { doc.lines.push("") }
+    edit_line(mut doc,49,true)
+    assert doc.page == 1
+    history_step(mut doc,false)
+    assert doc.page == 0 && doc.lines.len() == 50
+    history_step(mut doc,true)
+    assert doc.page == 1 && doc.lines.len() == 51
+}
+
+test "bounded history leaves an editable row and ignores no-op events" {
+    let doc = draft_from("","Á",true,false)
+    edit_line(mut doc,0,false)
+    assert doc.lines.len() == 1 && doc.lines[0].is_empty()
+    history_step(mut doc,false)
+    edit_text(mut doc,0,"Á")
+    assert doc.redo.items.len() == 1
+    for i in 0..105 { edit_text(mut doc,0,"$i") }
+    assert doc.undo.items.len() == 100
+    for _ in 0..105 { history_step(mut doc,false) }
+    assert doc.lines[0] == "4"
+}
+
+test "Markdown preview understands tasks, headings, literal hashes, quotes and fenced code" {
+    let fence = ""
+    let heading = note_block(mut fence,"## **Ação** #123 em C#")
+    assert heading.style == .Section && heading.text == "Ação #123 em C#"
+    assert note_block(mut fence,"#tag").style == .Plain
+    assert note_block(mut fence,"- [x] **Reunião**").text == "☑ Reunião"
+    assert note_block(mut fence,"- [ ] Enviar").text == "☐ Enviar"
+    assert note_block(mut fence,"* Um `**literal**`").text == "• Um **literal**"
+    assert note_block(mut fence,"> Citação").style == .Quote
+    assert note_block(mut fence,"```cpp").style == .Fence
+    let code = note_block(mut fence,"    # **teste**")
+    assert code.style == .Code && code.text == "    # **teste**"
+    assert note_block(mut fence,"```").style == .Fence && fence.is_empty()
+    assert note_block(mut fence,"**sem fechamento").text == "**sem fechamento"
 }

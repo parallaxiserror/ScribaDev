@@ -1,6 +1,9 @@
 namespace scriba_cli
 
 extern service Titles {
+    fn cls(name: std.ffi.CStr) -> u64 = "objc_getClass"
+    fn sel(name: std.ffi.CStr) -> u64 = "sel_registerName"
+    fn send(obj: u64, sel: u64, value: u64) -> u64 = "objc_msgSend"
     fn trusted() -> u8 = "AXIsProcessTrusted"
     fn app(pid: i32) -> u64 = "AXUIElementCreateApplication"
     fn timeout(element: u64, sec: f32) -> i32 = "AXUIElementSetMessagingTimeout"
@@ -13,10 +16,56 @@ extern service Titles {
     fn item(array: u64, index: i64) -> u64 = "CFArrayGetValueAtIndex"
 }
 
+// The PID published by CoreAudio can be a sandboxed browser helper. AXWindows
+// belongs to the GUI application, whose bundle is a component prefix of that
+// helper. Never query AX on unrelated applications or on a recycled audio PID.
+fn browser_owner(process: str, bundle: str) -> bool {
+    !bundle.is_empty() && (process == bundle ||
+        (process.starts_with("$bundle.") && bundle.split(".").len() >= 3))
+}
+
+fn browser_pid(app: Endpoint) -> i32 needs { Titles, Power } {
+    let process = std.text.lower(app.name)
+    let audio_pid = std.num.parse_i32(app.id) catch { _ => return 0 }
+    if process.is_empty() || audio_pid <= 0 { return 0 }
+    let pool = Titles.send(Titles.cls(c"NSAutoreleasePool"),Titles.sel(c"new"),0)
+    defer { let _ = Titles.send(pool,Titles.sel(c"drain"),0) }
+    let workspace = Titles.send(Titles.cls(c"NSWorkspace"),Titles.sel(c"sharedWorkspace"),0)
+    let apps = Titles.send(workspace,Titles.sel(c"runningApplications"),0)
+    let count = Titles.send(apps,Titles.sel(c"count"),0)
+    let index = Titles.sel(c"objectAtIndex:")
+    let bundle = Titles.sel(c"bundleIdentifier")
+    let policy = Titles.sel(c"activationPolicy")
+    let pid = Titles.sel(c"processIdentifier")
+    let buf = Vec.filled<u8>(1024,0)
+    let owner: i32 = 0
+    let best: u64 = 0
+    for i in 0..count {
+        let item = Titles.send(apps,index,i)
+        if item == 0 || Titles.send(item,policy,0) != 0 { continue }
+        let identifier = Titles.send(item,bundle,0)
+        if identifier == 0 || Power.copy(identifier,mut buf,1024,0x08000100) == 0 { continue }
+        let end: u64 = 0
+        while end < buf.len() && buf[end] != 0 { end += 1 }
+        let name = std.text.from_utf8_slice(buf[0..end]) catch { _ => continue }
+        let key = std.text.lower(name)
+        if !browser_owner(process,key) { continue }
+        let candidate = Titles.send(item,pid,0).to_i32()
+        if candidate <= 0 { continue }
+        if candidate == audio_pid { return candidate }
+        if key.len() > best {
+            best = key.len()
+            owner = candidate
+        }
+    }
+    owner
+}
+
 fn window_titles(app: Endpoint) -> Vec<str> needs { Titles, Library, Power } {
     let result = Vec.new<str>()
     if Titles.trusted() == 0 { return result }
-    let pid = std.num.parse_i32(app.id) catch { _ => return result }
+    let pid = browser_pid(app)
+    if pid <= 0 { return result }
     let client = Titles.app(pid)
     if client == 0 { return result }
     defer { Power.release(client) }
@@ -46,4 +95,15 @@ fn window_titles(app: Endpoint) -> Vec<str> needs { Titles, Library, Power } {
         result.push(text)
     }
     result
+}
+
+test "browser window ownership accepts helper suffixes only at bundle boundaries" {
+    assert browser_owner("com.google.chrome","com.google.chrome")
+    assert browser_owner("com.google.chrome.helper.renderer","com.google.chrome")
+    assert browser_owner("com.microsoft.edgemac.helper","com.microsoft.edgemac")
+    assert !browser_owner("com.google.chromecast","com.google.chrome")
+    assert !browser_owner("com.google.chrome.helper","com")
+    assert !browser_owner("com.google.chrome.helper","com.google")
+    assert !browser_owner("org.mozilla.firefox","com.apple.safari")
+    assert !browser_owner("","")
 }

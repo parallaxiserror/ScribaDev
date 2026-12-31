@@ -105,8 +105,13 @@ fn sheet(d: Desk, mut v: ui.View<Event>, t: Ink) {
 fn body_text(d: Desk, mut v: ui.View<Event>, t: Ink) {
     v.scroll("body",ui.Box { h: .Fill, gap: 5.0, style: t.box }) { mut v =>
         let lines = d.content.lines()
+        let fence = ""
         for i in 0..lines.len() {
-            v.text_box("line-$i",lines[i],.Fill,.Hug,t.normal)
+            if d.transcript { v.text_box("line-$i",lines[i],.Fill,.Hug,t.normal) }
+            else {
+                let block = note_block(mut fence,lines[i])
+                note_render(mut v,t,i,block)
+            }
         }
     }
 }

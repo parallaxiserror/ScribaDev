@@ -89,17 +89,22 @@ fn note_browser(d: Desk, mut v: ui.View<Event>, t: Ink) {
                 v.scroll("note",ui.Box { h: .Fill, gap: 7.0, style: t.field }) { mut v =>
                     let lines = d.content.lines()
                     let term = std.text.lower(p.search)
+                    let fence = ""
                     for i in 0..lines.len() {
-                        let line = lines[i].trim()
-                        if line.is_empty() || (!term.is_empty() && !std.text.lower(line).contains(term)) { continue }
-                        let title = line.starts_with("## ")
-                        let text = if title { line[3..line.len()].clone() } else { line.replace("**","") }
-                        v.text_box("line-$i",text,.Fill,.Hug,if title { t.deal } else { t.normal })
+                        let block = note_block(mut fence,lines[i])
+                        if block.text.is_empty() || (!term.is_empty() && !std.text.lower(block.text).contains(term)) { continue }
+                        note_render(mut v,t,i,block)
                     }
                     v.button_styled("transcript","Mostrar transcrição completa",t.gear,.ReadTranscript(p.selected))
                 }
             }
         }
     }
+    let columns = ui.key("root").child("columns")
+    let search = if wide && p.selected < d.board.rows.len() {
+        columns.child("right").child("search")
+    } else { columns.child("left").child("edit-0") }
+    v.key(.Char { ch: 'f' },ui.Mods { cmd: true },.Focus(search))
+    v.key(.F { n: 5 },ui.Mods {},.Run("reindex"))
     v.key(.Escape,ui.Mods {},.Go(.Home))
 }

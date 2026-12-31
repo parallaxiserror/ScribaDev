@@ -4,6 +4,7 @@ namespace scriba_cli
 enum Panel { Chat, Editor, Author, Home, Notes, Read, People, Hours, Add, Settings, Log, Setup, Services, Transcribe }
 
 enum Event {
+    Focus(ui.Id)
     CopyFault
     StoreKey(u64)
     CheckUpdate
@@ -229,6 +230,7 @@ fn handle(mut d: Desk, move e: Event) needs { Screen, Voices, Power, Tiny, Libra
     match move e {
         .SearchNotes(n) => { if n != d.generation || d.panel != .Notes { return } }
         .CheckUpdate => return
+        .Focus(_) => return
         .CopyFault => return
         .StoreKey(_) => return
         .Maintenance => return
@@ -360,7 +362,8 @@ fn handle(mut d: Desk, move e: Event) needs { Screen, Voices, Power, Tiny, Libra
         .Shot => {
             if d.session is .Some(s) {
                 save_shot(s) catch { _ => {
-                    d.message = "Não foi possível salvar a captura de tela."
+                    d.message = if flavor() == .Posix { "Falha na captura. Confira a permissão de gravação de tela em Privacidade e Segurança." }
+                        else { "Não foi possível salvar a captura de tela." }
                     d.compact = false
                     return
                 } }
@@ -408,32 +411,18 @@ fn handle(mut d: Desk, move e: Event) needs { Screen, Voices, Power, Tiny, Libra
             }
             return
         }
-        .DraftRow(i,add) => {
-            d.draft.saved_edit = d.draft.lines.clone()
-            edit_line(mut d.draft,i,add)
-        }
-        .DraftText(i,text) => {
-            if i < d.draft.lines.len() {
-                d.draft.saved_edit = []
-                d.draft.lines[i] = move text
-                d.draft.discard = false
-            }
-        }
+        .DraftRow(i,add) => edit_line(mut d.draft,i,add)
+        .DraftText(i,text) => edit_text(mut d.draft,i,move text)
         .DraftAction(action) => {
             if action == "protect" { d.message = "Salve ou descarte as alterações antes de sair do editor."
                 return
             }
-            if action == "find" || action == "replace" {
-                let count = draft_search(mut d.draft,action == "replace")
+            if action == "find" || action == "previous" || action == "replace" {
+                let count = draft_search(mut d.draft,action == "replace",action == "previous")
                 if count == 0 { d.message = "Nenhuma ocorrência encontrada." }
                 else if action == "replace" { d.message = "Substituições em $count linha(s)." }
-            } else if action == "undo" {
-                if !d.draft.saved_edit.is_empty() {
-                    d.draft.lines = std.mem.replace(mut d.draft.saved_edit,Vec.new<str>())
-                    d.draft.page = std.num.min(d.draft.page,(d.draft.lines.len()-1)/50)
-                    d.draft.discard = false
-                    d.draft.found = false
-                }
+            } else if action == "undo" || action == "redo" {
+                history_step(mut d.draft,action == "redo")
             } else if action == "preview" { d.draft.preview = !d.draft.preview }
             else if action == "prev" {
                 if d.draft.page > 0 { d.draft.page -= 1 }

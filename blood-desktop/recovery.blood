@@ -1,10 +1,16 @@
 namespace scriba_cli
 
+struct RecoveredTrack {
+    seconds: f64 = 0.0
+    rate: u64 = 0
+    channels: u64 = 0
+}
+
 // Recover into a new sibling directory. A short final frame is never padded,
 // and the original WAV and metadata remain available for manual inspection.
-fn recover_pcm(src: str, dest: str) -> f64 needs { std.sys.Fs } fails { DbError } {
+fn recover_pcm(src: str, dest: str) -> RecoveredTrack needs { std.sys.Fs } fails { DbError } {
     let info = std.sys.Fs.lstat(src) catch { _ => fail .Query }
-    if info.kind != .File || info.len < 46 { fail .Query }
+    if info.kind != .File || info.len < 44 { fail .Query }
     let input = std.sys.Fs.open(src,.Read) catch { _ => fail .Query }
     defer { std.sys.Fs.close(move input) catch { _ => () } }
     let h = std.sys.Fs.read_exact_at(input,0,44) catch { _ => fail .Query }
@@ -14,7 +20,9 @@ fn recover_pcm(src: str, dest: str) -> f64 needs { std.sys.Fs } fails { DbError 
     if stride > 64 || rate < 8000 || rate > 384000 { fail .Query }
     let frames = (info.len-44)/stride
     let size = frames*stride
-    if frames == 0 || !scriba.wave_patch(mut h,size) { fail .Query }
+    // One endpoint may have written only its header before the interruption.
+    if frames == 0 { return RecoveredTrack {} }
+    if !scriba.wave_patch(mut h,size) { fail .Query }
     let out = std.sys.Fs.open(dest,.ReadWriteCreateNew) catch { _ => fail .Query }
     defer { std.sys.Fs.close(move out) catch { _ => () } }
     std.sys.Fs.write_all(out,h) catch { _ => fail .Query }
@@ -27,8 +35,8 @@ fn recover_pcm(src: str, dest: str) -> f64 needs { std.sys.Fs } fails { DbError 
     }
     std.sys.Fs.sync(out,.Stable) catch { _ => fail .Query }
     let after = std.sys.Fs.lstat(src) catch { _ => fail .Query }
-    if info.len != after.len { fail .Query }
-    frames.to_f64()/rate.to_f64()
+    if info != after { fail .Query }
+    RecoveredTrack { seconds: frames.to_f64()/rate.to_f64(), rate, channels: stride/2 }
 }
 
 fn recover_session(path: str) -> str needs { std.sys.Fs, std.sys.FsSys, std.sys.Clock } fails { DbError } {
@@ -47,13 +55,28 @@ fn recover_session(path: str) -> str needs { std.sys.Fs, std.sys.FsSys, std.sys.
     std.sys.Fs.create_dir(stage) catch { _ => fail .Query }
     errdefer { std.sys.Fs.remove_tree(stage) catch { _ => () } }
     let duration: f64 = 0.0
-    for name in ["mic.wav","loopback.wav"] {
+    let old = object_field(data,"streams")?
+    let streams = Vec.new<Property>()
+    for key in ["mic","loopback"] {
+        let name = "$key.wav"
         let src = std.path.join(folder,name)
         if !exists(src) { continue }
-        duration = std.num.max(duration,recover_pcm(src,std.path.join(stage,name))?)
+        let track = recover_pcm(src,std.path.join(stage,name))?
+        if track.seconds <= 0.0 { continue }
+        let raw = object_field(std.bytes.of_str(old),key)?
+        let original = std.bytes.of_str(raw)
+        let offset = std.json.Cursor.new(original).f64_or("offset_seconds",0.0) catch { _ => fail .Query }
+        if !(offset >= 0.0 && offset <= 2592000.0) { fail .Query }
+        let next = change_json(original,[quoted("file",name),decimal("offset_seconds",offset),
+            decimal("audio_seconds",track.seconds),Property { key: "rate", raw: std.json.encode(track.rate) },
+            Property { key: "channels", raw: std.json.encode(track.channels) }])?
+        streams.push(Property { key: key.clone(), raw: next.trim() })
+        duration = std.num.max(duration,offset+track.seconds)
     }
     if duration <= 0.0 || read_object(key)? != data { fail .Query }
-    let props: Vec<Property> = [quoted("status","recorded"),decimal("duration_seconds",duration),quoted("recovered_from",folder),
+    let tracks = change_json(std.bytes.of_str("{}"),streams)?
+    let props: Vec<Property> = [Property { key: "streams", raw: tracks.trim() },Property { key: "archive_format", raw: "" },
+        quoted("status","recorded"),decimal("duration_seconds",duration),quoted("recovered_from",folder),
         Property { key: "interrupted", raw: "false" },Property { key: "screenshots", raw: "" },Property { key: "export_path", raw: "" },
         Property { key: "error", raw: "" }]
     store_text(std.path.join(stage,"meta.json"),change_json(data,props)?)?

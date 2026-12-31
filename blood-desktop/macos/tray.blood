@@ -73,6 +73,8 @@ fn install_tray(active: bool, hours: bool) -> Tray needs { StatusBar, StatusMenu
     if owner == 0 || menu == 0 || icon == 0 { remove_tray(tray)
         return Tray {}
     }
+    // Zero means no pending action, independently of the default NSControl tag.
+    let _ = StatusBar.send(owner,StatusBar.sel(c"setTag:"),0)
     let button = status_get(icon,c"button")
     let _ = StatusBar.send(button,StatusBar.sel(c"setTitle:"),status_label(fp,if active { "● Scriba" } else { "Scriba" }))
     let add = StatusBar.sel(c"addItemWithTitle:action:keyEquivalent:")

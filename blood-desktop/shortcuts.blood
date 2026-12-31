@@ -3,7 +3,6 @@ namespace scriba_cli
 struct Shortcut { code: u32, mods: ui.Mods }
 
 fn shortcut(text: str, mac: bool) -> Option<Shortcut> {
-    if !mac && std.text.lower(text) == "printscreen" { return .Some(Shortcut { code: 44, mods: ui.Mods {} }) }
     let mods = ui.Mods {}
     let key = ""
     for part in std.text.lower(text).split("+") {
@@ -17,17 +16,28 @@ fn shortcut(text: str, mac: bool) -> Option<Shortcut> {
         } else if !key.is_empty() || k.is_empty() { return .None }
         else { key = k.clone() }
     }
-    let keys = "abcdefghijklmnopqrstuvwxyz0123456789"
-    let apple: Vec<u32> = [0,11,8,2,14,3,5,4,34,38,40,37,46,45,31,35,12,15,1,17,32,9,13,7,16,6,29,18,19,20,21,23,22,26,28,25]
+    // Existing Qt profiles use Print Screen, Scroll Lock and Pause on extended
+    // keyboards. On Apple hardware those keys are F13, F14 and F15.
+    let special = ["printscreen","scrolllock","pause","insert","delete","home","end","pageup","pagedown"]
+    let win_codes: Vec<u32> = [44,145,19,45,46,36,35,33,34]
+    let mac_codes: Vec<u32> = [105,107,113,114,117,115,119,116,121]
+    let compact = key.replace(" ","")
+    for i in 0..special.len() {
+        if compact == special[i] {
+            return .Some(Shortcut { code: if mac { mac_codes[i] } else { win_codes[i] }, mods })
+        }
+    }
     if key.starts_with("f") && key.len() > 1 {
         let n = std.num.parse_u64(key[1..key.len()]) catch { _ => return .None }
         let f: Vec<u32> = [122,120,99,118,96,97,98,100,101,109,103,111,105,107,113,106,64,79,80,90]
-        if n == 0 || n > f.len() { return .None }
+        if n == 0 || n > 24 || (mac && n > f.len()) { return .None }
         return .Some(Shortcut { code: if mac { f[n-1] } else { 111+n.to_u32() }, mods })
     }
     if !mods.ctrl && !mods.cmd && !mods.opt { return .None }
     if key == "space" { return .Some(Shortcut { code: if mac { 49 } else { 32 }, mods }) }
     if key.len() != 1 { return .None }
+    let keys = "abcdefghijklmnopqrstuvwxyz0123456789"
+    let apple: Vec<u32> = [0,11,8,2,14,3,5,4,34,38,40,37,46,45,31,35,12,15,1,17,32,9,13,7,16,6,29,18,19,20,21,23,22,26,28,25]
     let .Some(i) = std.text.find_sub_in(keys,0,keys.len(),key) else { return .None }
     let code = if mac { apple[i] } else if i < 26 { i.to_u32()+65 } else { i.to_u32()+22 }
     .Some(Shortcut { code, mods })
@@ -42,7 +52,6 @@ fn register_keys(mut host: ui.Window, d: Desk) -> bool needs { ui.WindowHost } {
         let _ = host.unregister_hotkey(id)
         if id == 3 && d.session.is_none() { continue }
         let text = d.inputs[16+i].trim()
-        if id == 3 && flavor() == .Posix && text == "printscreen" { continue }
         if text.is_empty() { continue }
         if shortcut(text,flavor() == .Posix) is .Some(key) {
             if !host.register_hotkey(id,key.code,key.mods) { success = false }
@@ -62,4 +71,22 @@ test "system shortcuts use the host key map and do not intercept normal typing" 
     assert mac.code == 15 && mac.mods.cmd && mac.mods.shift
     assert shortcut("C",false).is_none()
     assert shortcut("Ctrl+Q+R",false).is_none()
+}
+
+test "capture shortcuts match the Qt profile on extended keyboards" {
+    let .Some(print) = shortcut("printscreen",true) else { assert false
+        return
+    }
+    assert print.code == 105 && !print.mods.cmd && !print.mods.shift
+    let .Some(win) = shortcut("Ctrl + Print Screen",false) else { assert false
+        return
+    }
+    assert win.code == 44 && win.mods.cmd
+    let .Some(page) = shortcut("Cmd+Option+Page Down",true) else { assert false
+        return
+    }
+    assert page.code == 121 && page.mods.cmd && page.mods.opt
+    assert shortcut("F24",false).is_some() && shortcut("F25",false).is_none()
+    assert shortcut("F21",true).is_none() && shortcut("Shift+Space",true).is_none()
+    assert shortcut("Home+End",false).is_none()
 }

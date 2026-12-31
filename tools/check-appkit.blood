@@ -1,0 +1,28 @@
+namespace scriba_cli
+
+// The CI-only entry point runs on a macOS Intel runner. Create NSApplication
+// directly so the status item can be exercised without opening a Metal window.
+pub fn main() -> u8 {
+    provide { StatusBar, StatusMenu, std.Unsafe, Platform } {
+        let pool = status_get(StatusBar.cls(c"NSAutoreleasePool"),c"new")
+        defer { let _ = status_get(pool,c"drain") }
+        let app = status_get(StatusBar.cls(c"NSApplication"),c"sharedApplication")
+        if app == 0 { return 1 }
+        for recording in [false,true] {
+            for hours in [false,true] {
+                let tray = install_tray(recording,hours)
+                if tray.owner == 0 { return 2 }
+                defer { remove_tray(tray) }
+                let rows = tray_actions(recording,hours)
+                if status_get(tray.menu,c"numberOfItems") != rows.len() { return 3 }
+                if read_tray(tray) != 0 { return 4 }
+                for i in 0..rows.len() {
+                    let _ = StatusBar.send(tray.menu,StatusBar.sel(c"performActionForItemAtIndex:"),i)
+                    if read_tray(tray) != rows[i].id { return 5 }
+                    if read_tray(tray) != 0 { return 6 }
+                }
+            }
+        }
+        return 0
+    }
+}

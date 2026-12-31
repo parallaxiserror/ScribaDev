@@ -1,14 +1,19 @@
 namespace scriba_cli
 
 extern service Screen {
-    fn release(ref: u64) = "CFRelease"
+    fn allowed() -> u8 = "CGPreflightScreenCaptureAccess"
 }
 
 fn image_extension() -> str { "png" }
 
 fn capture_screen(path: str) needs { Screen, std.sys.Fs, std.sys.Process } fails { DbError } {
+    // Match the native recorder. A screenshot shortcut must never initiate a
+    // macOS permission dialog or capture a blank image without prior consent.
+    if Screen.allowed() == 0 { fail .Query }
     let cmd = std.sys.command("/usr/sbin/screencapture")
     cmd.args = ["-x","-m","-t","png",path.clone()]
     let r = std.sys.run_bytes(cmd,8192) catch { _ => fail .Query }
-    if r.status != (.Code { code: 0 }) || !exists(path) { fail .Query }
+    if r.status != (.Code { code: 0 }) { fail .Query }
+    let image = std.sys.Fs.lstat(path) catch { _ => fail .Query }
+    if image.kind != .File || image.len == 0 { fail .Query }
 }

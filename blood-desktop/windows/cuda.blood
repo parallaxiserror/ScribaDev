@@ -107,6 +107,13 @@ fn check_cuda_dir(dir: str, device: u64, verify: bool) -> i32 needs { Library, P
         if mod == 0 { fail .Query }
         libs.push(mod)
     }
+    // Register cudart and the multi-architecture backend before cuInit.
+    // Initializing the driver first delays the first model allocation on Windows.
+    // Hold the driver until ggml owns its own reference.
+    let driver = Platform.load(cuda_wide("nvcuda.dll"),0,0x800)
+    if driver == 0 { fail .Query }
+    defer { let _ = Library.unload(driver) }
+    if !query_adapter(driver).supported { fail .Query }
     let gpu = Decoder.device(device,terminated(std.path.join_in(.Windows,dir,files[0].name)))
     if gpu != 1 { fail .Query }
     gpu
@@ -119,11 +126,6 @@ fn verify_cuda() -> bool needs { Platform, Decoder, Library, std.sys.Fs } {
 
 fn probe_acceleration(dir: str, device: u64) -> i32 needs { Platform, Decoder, Library, std.sys.Env, std.sys.Fs } {
     if cuda_assets().is_empty() { return 0 }
-    // Keep the driver alive until ggml owns its reference, so cuInit runs once.
-    let driver = Platform.load(cuda_wide("nvcuda.dll"),0,0x800)
-    if driver == 0 { return 0 }
-    defer { let _ = Library.unload(driver) }
-    if !query_adapter(driver).supported { return 0 }
     let folder = std.path.join_in(.Windows,dir,"cuda")
     let strict = (std.sys.Env.var_non_empty("SCRIBA_VERIFY_CUDA") ?? "") == "1"
     check_cuda_dir(folder,device,strict) catch { _ => 0 }

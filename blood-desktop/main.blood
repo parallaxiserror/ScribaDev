@@ -423,6 +423,10 @@ pub fn main() -> u8 {
                         }
                         return move cmds
                     }
+                    if e is .Focus(field) {
+                        cmds.focus(field)
+                        return move cmds
+                    }
                     if e is .CopyFault {
                         state.fault_status = if ui.engine.host_clipboard_write(shell_id,state.fault) { "Erro copiado." } else { "Não foi possível copiar." }
                         return move cmds

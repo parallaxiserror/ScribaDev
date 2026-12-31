@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [port/blood]
-    paths: ['blood/**', 'blood-cli/**', 'blood-desktop/**', 'tools/package-blood.sh', '.github/workflows/blood-apple-cross.yml']
+    paths: ['blood/**', 'blood-cli/**', 'blood-desktop/**', 'tools/package-blood.sh', 'tools/check-appkit.blood', '.github/workflows/blood-apple-cross.yml']
 permissions:
   contents: read
 jobs:
@@ -34,6 +34,27 @@ jobs:
               if ($LASTEXITCODE) {throw $_.Name}
           } -ThrottleLimit 3
           if ((Get-ChildItem build/objects/*.o).Count -ne $shards.Count) {throw 'Missing ARM64 object'}
+      - name: Compile a temporary AppKit menu test for the Intel host
+        shell: pwsh
+        run: |
+          $env:PATH="$(Get-Content build/blood-bin.txt);$env:PATH"
+          $test=New-Item -ItemType Directory build/appkit-test
+          Get-ChildItem build/emit/src/* -File -Exclude main.blood | Copy-Item -Destination $test
+          Copy-Item tools/check-appkit.blood "$test/main.blood"
+          Push-Location $test
+          blood build scriba_cli.main --offline --emit ir --target x86_64-apple-darwin -o ../appkit-ir
+          if ($LASTEXITCODE) {exit 1}
+          Pop-Location
+          $out=New-Item -ItemType Directory build/objects/appkit-test
+          $clang=(Get-Command clang.exe).Source
+          $shards=Get-ChildItem build/appkit-ir/*.ll
+          if (!$shards.Count) {throw 'No AppKit test IR'}
+          $shards | ForEach-Object -Parallel {
+              $dest=Join-Path ($using:out).FullName ($_.BaseName+'.o')
+              & $using:clang -Wno-override-module -target x86_64-apple-macos14.2 -c $_.FullName -o $dest
+              if ($LASTEXITCODE) {throw $_.Name}
+          } -ThrottleLimit 3
+          if ((Get-ChildItem build/objects/appkit-test/*.o).Count -ne $shards.Count) {throw 'Missing test object'}
       - uses: actions/upload-artifact@v4
         with:
           name: apple-objects
@@ -75,3 +96,18 @@ jobs:
           path: dist/ScribaDev-Blood-arm64-cross-check.zip
           retention-days: 7
           if-no-files-found: error
+      - name: Exercise every AppKit menu entry on the Intel runner
+        timeout-minutes: 3
+        run: |
+          test "$(uname -m)" = x86_64
+          # Only the test entry point runs here. No Intel executable is packaged.
+          hosts=()
+          while IFS= read -r -d '' file; do hosts+=("$file"); done < <(find build/objects/native -type f \( -name '*.m' -o -name '*.c' \) -print0)
+          xcrun clang -target x86_64-apple-macos14.2 -std=c2x -fobjc-arc -O2 \
+            "${hosts[@]}" build/objects/appkit-test/*.o -o "$RUNNER_TEMP/check-appkit" -lm -lobjc \
+            -framework Foundation -framework AppKit -framework Metal -framework QuartzCore \
+            -framework CoreText -framework CoreGraphics -framework ImageIO -framework Carbon \
+            -framework UniformTypeIdentifiers -framework CoreVideo -framework IOSurface \
+            -framework ApplicationServices -framework Security -framework IOKit -framework CoreFoundation
+          "$RUNNER_TEMP/check-appkit"
+          echo "AppKit menu dispatch passed on Intel for all recording and time tracking states." >> "$GITHUB_STEP_SUMMARY"

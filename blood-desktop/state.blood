@@ -43,6 +43,8 @@ enum Event {
     AuthorAction(str)
     Go(Panel)
     Tab(u64)
+    Dropdown(u64)
+    MoreSpeech
     Order(i32)
     Source
     Rename(u64,str)
@@ -108,6 +110,8 @@ struct Desk {
     reverse: bool = false
     sources: bool = false
     tab: u64 = 0
+    dropdown: u64 = 0
+    speech_more: bool = false
     form: Vec<Setting> = []
     original: Vec<str> = []
     inputs: Vec<str> = []
@@ -472,6 +476,8 @@ fn handle(mut d: Desk, move e: Event) needs { Screen, Voices, Power, Tiny, Libra
         .Go(panel) => {
             d.dialog = ""
             if d.panel == .Settings && panel != .Author {
+                d.dropdown = 0
+                d.speech_more = false
                 for i in 0..d.form.len() {
                     if d.form[i].kind == "secret" { d.inputs[16+i] = d.original[16+i].clone() }
                 }
@@ -508,7 +514,12 @@ fn handle(mut d: Desk, move e: Event) needs { Screen, Voices, Power, Tiny, Libra
             d.ordering = column
         }
         .Source => d.sources = !d.sources
-        .Tab(i) => d.tab = i
+        .Tab(i) => {
+            d.dropdown = 0
+            d.tab = i
+        }
+        .Dropdown(i) => d.dropdown = if d.dropdown == i { 0 } else { i }
+        .MoreSpeech => d.speech_more = !d.speech_more
         .Advanced(value) => d.setup.advanced = value
         .Install(voices) => install_selection(mut d,voices)
         .SetupStep(next) => {
@@ -534,6 +545,7 @@ fn handle(mut d: Desk, move e: Event) needs { Screen, Voices, Power, Tiny, Libra
             d.message = "Configurações salvas."
         }
         .Edit(i,text) => {
+            if d.dropdown == i && i != 10 && i != 11 { d.dropdown = 0 }
             d.inputs[i] = move text
             if i == 0 { d.generation += 1 }
             return

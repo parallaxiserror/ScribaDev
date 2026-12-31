@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [port/blood]
-    paths: ['blood/**', 'blood-cli/**', 'blood-desktop/**', '.github/workflows/blood-apple-cross.yml']
+    paths: ['blood/**', 'blood-cli/**', 'blood-desktop/**', 'tools/package-blood.sh', '.github/workflows/blood-apple-cross.yml']
 permissions:
   contents: read
 jobs:
@@ -65,4 +65,13 @@ jobs:
             otool -L "$file"
             if otool -L "$file" | grep -Eq '(Qt[A-Z]|scriba_desktop|Python)'; then exit 1; fi
           done
-          echo "Linked arm64 app and engines. Execution is covered separately on macOS arm64." >> "$GITHUB_STEP_SUMMARY"
+      - name: Validate ARM64 bundle, dependencies, icons and ad hoc signature
+        run: |
+          bash tools/package-blood.sh build/apple dist/ScribaDev-Blood-arm64-cross-check.zip --cross-check
+          echo "ARM64 linked and signed. Runtime tests require the native Apple Silicon job." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arm64-cross-check-no-runtime-tests
+          path: dist/ScribaDev-Blood-arm64-cross-check.zip
+          retention-days: 7
+          if-no-files-found: error

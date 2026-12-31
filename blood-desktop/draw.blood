@@ -49,13 +49,7 @@ fn preferences(d: Desk, mut v: ui.View<Event>, t: Ink) {
                 v.button_styled("more","+",t.btn,.Zoom(0.1))
             }
         }
-        if d.tab == 1 {
-            v.text("title","Transcrição",t.h)
-            field_row(d,mut v,t,10,"Modelo")
-            model_table(d,mut v,t)
-            v.button_styled("plugin",if d.inputs[10] == "tinyasr" { "Baixar TinyASR + TinyLID" } else { "Baixar modelo selecionado" },t.btn,.Run("install"))
-            field_row(d,mut v,t,11,"Idioma")
-        }
+        if d.tab == 1 { speech_preferences(d,mut v,t) }
         if d.tab == 2 {
             field_row(d,mut v,t,12,"Vocabulário")
         }

@@ -137,9 +137,16 @@ fn format_settings(d: Desk, source: str) -> str fails { DbError } {
 }
 
 fn settings_fields(d: Desk, mut v: ui.View<Event>, t: Ink) {
+    let cloud = d.tab == 1 && d.inputs[speech_slot(d,"engine")] == "cloud"
     for i in 0..d.form.len() {
         let field = d.form[i]
         if field.tab != d.tab { continue }
+        if field.tab == 1 {
+            if field.key == "engine" || field.key == "device" { continue }
+            if field.key.starts_with("cloud_") {
+                if !cloud { continue }
+            } else if cloud || !d.speech_more { continue }
+        }
         if field.key == "enabled" && field.table == "diarization" { v.text("voices","Diarização (separar vozes)",t.h) }
         if field.key == "overlay" { v.text("keys","Interface e atalhos",t.h) }
         if field.key == "ollama_model" { v.text("ollama","Ollama",t.h) }

@@ -1,0 +1,91 @@
+namespace scriba_cli
+
+fn speech_slot(d: Desk, name: str) -> u64 {
+    for i in 0..d.form.len() {
+        if d.form[i].table == "whisper" && d.form[i].key == name { return 16+i }
+    }
+    return 0
+}
+
+fn selector(d: Desk, mut v: ui.View<Event>, t: Ink, slot: u64, label: str, width: f32, items: Vec<str>, titles: Vec<str>) {
+    let current = d.inputs[slot].clone()
+    for i in 0..items.len() {
+        if items[i] == current { current = titles[i].clone()
+            break
+        }
+    }
+    v.row_ix(1000+slot,ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+        v.text_box("label",label,.Fixed(width*d.zoom.to_f32()),.Hug,t.normal)
+        v.row("selector",ui.Box { w: .Fill, style: t.field, h: .Fixed(34.0*d.zoom.to_f32()), align: .Center }) { mut v =>
+            v.on_click(.Dropdown(slot))
+            v.text_box("current",current,.Fill,.Hug,t.normal)
+            v.text("arrow",if d.dropdown == slot { "▴" } else { "▾" },t.normal)
+        }
+    }
+    if d.dropdown == slot {
+        if slot == 10 {
+            model_table(d,mut v,t)
+            field_row(d,mut v,t,10,"ID ou arquivo")
+            v.row("downloads",ui.Box { gap: 6.0 }) { mut v =>
+                v.button_styled("plugin",if d.inputs[10] == "tinyasr" { "Baixar TinyASR + TinyLID" } else { "Baixar modelo selecionado" },t.btn,.Run("install"))
+                v.button_styled("done","Concluir",t.btn,.Dropdown(slot))
+            }
+        } else {
+            v.col("choices-$slot",ui.Box { style: t.border, gap: 2.0 }) { mut v =>
+                for i in 0..items.len() {
+                    v.button_styled(items[i],titles[i],if d.inputs[slot] == items[i] { t.selected } else { t.tab },.Edit(slot,items[i].clone()))
+                }
+                if slot == 11 { field_row(d,mut v,t,11,"Outro código") }
+            }
+        }
+    }
+}
+
+fn speech_preferences(d: Desk, mut v: ui.View<Event>, t: Ink) {
+    let engine = speech_slot(d,"engine")
+    let device = speech_slot(d,"device")
+    if engine == 0 || device == 0 { return }
+    v.col("speech",ui.Box { gap: 6.0, style: t.band }) { mut v =>
+        selector(d,mut v,t,engine,"Motor",42.0,["local","cloud"],["Local (Whisper ou TinyASR)","Nuvem (API compatível)"])
+        selector(d,mut v,t,11,"Idioma",42.0,["pt","auto","en","es","fr","de","it"],["Português","Automático","Inglês","Espanhol","Francês","Alemão","Italiano"])
+        if d.inputs[engine] != "cloud" {
+            let ids = Vec.new<str>()
+            let names = Vec.new<str>()
+            let score = "Sem dados comparáveis"
+            for item in catalog() {
+                if item.id == d.inputs[10] { score = item.scores.clone() }
+                ids.push(item.id.clone())
+                names.push(item.title.clone())
+            }
+            let compact = d.inputs[10] == "tinyasr"
+            v.text("group",if compact { "TinyASR + TinyLID" } else { "Whisper" },t.muted)
+            v.col("local",ui.Box { style: t.border, gap: 6.0 }) { mut v =>
+                selector(d,mut v,t,10,"Modelo",60.0,ids,names)
+                v.row("measures",ui.Box { align: .Center }) { mut v =>
+                    v.text_box("fleurs","FLEURS em português (WER / CER) · $score",.Fill,.Hug,t.muted)
+                    v.button_styled("compare",if d.dropdown == 10 { "Fechar comparação" } else { "Comparar modelos…" },t.btn,.Dropdown(10))
+                }
+                if compact { v.text("tiny","Plugin opcional · CPU",t.muted) }
+                else if flavor() == .Windows { selector(d,mut v,t,device,"Dispositivo",60.0,["auto","cpu","cuda"],["Automático","CPU","CUDA"]) }
+                else { selector(d,mut v,t,device,"Dispositivo",60.0,["auto","cpu","metal"],["Automático","CPU","Metal"]) }
+                v.button_styled("advanced",if d.speech_more { "⌄  Avançado" } else { "›  Avançado" },t.accent,.MoreSpeech)
+            }
+            v.text("tips","Os termos que guiam a transcrição ficam na aba Vocabulário.",t.muted)
+        }
+    }
+}
+
+test "speech selectors use distinct profile slots and preserve custom IDs" {
+    let d = fresh()
+    let engine = speech_slot(d,"engine")
+    let device = speech_slot(d,"device")
+    assert engine >= 16 && device >= 16 && engine != device
+    let cfg = toml.parse("[whisper]\nengine='local'\ndevice='auto'\nmodel='custom'") catch { _ => { assert false
+        return
+    } }
+    read_fields(mut d,cfg)
+    assert d.inputs[engine] == "local" && d.inputs[device] == "auto"
+    d.inputs[device] = "cpu"
+    let saved = format_settings(d,"[whisper]\nmodel='custom'\n") catch { _ => "" }
+    assert saved.contains("cpu") && saved.contains("custom")
+}
